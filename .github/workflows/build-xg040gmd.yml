@@ -175,6 +175,9 @@ jobs:
       - name: Update feeds
         run: |
           cd openwrt
+          # The XG-040G-MD image does not use the video feed. Its Qt package
+          # definitions currently introduce Kconfig dependency loops.
+          sed -i '/^src-git video /d' feeds.conf.default
           ./scripts/feeds update -a
           ./scripts/feeds install -a
           # Prefer the vendored enhanced UI over the official minimal UI.
