@@ -14,6 +14,10 @@ PKG_BUILD_PARALLEL:=1
 include $(INCLUDE_DIR)/package.mk
 include $(INCLUDE_DIR)/rust-package.mk
 
+# This local source bundle has no vendored crates. Fetch the exact versions
+# recorded in Cargo.lock rather than requiring an empty CI cache offline.
+CARGO_PKG_ARGS:=--locked
+
 define Package/airoha-pond
   SECTION:=net
   CATEGORY:=Network

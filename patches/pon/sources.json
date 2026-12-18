@@ -48,7 +48,7 @@
     "patches/pon/overlay/target/linux/airoha/patches-6.18/925-net-airoha-add-PON-PPE-offload-metadata.patch": "bd850448c3094ccc55d59ea4e9fcb06d97b3f9d98bf302d3175a2308d40cedfd",
     "patches/pon/overlay/target/linux/airoha/patches-6.18/310-10-net-airoha-add-phylink-support.patch": "aa00f115d1d2de405d187ae064a657de7db205d88f6218fb48f50933a673b835",
     "local_packages/pon/airoha-pon-daemons/README.md": "b648a83e1b60476fca8a519f47e462a836ad75c0c2b87115274c12293b9b5842",
-    "local_packages/pon/airoha-pon-daemons/Makefile": "efaa0780a441b7fd0efbbffc553fd5ded0e94680a16ae4f5ac6be2b29deb694a",
+    "local_packages/pon/airoha-pon-daemons/Makefile": "7558d6551467737eb2ccd6a2324f86f74159ffc30c927be7f821cdac17a2418e",
     "local_packages/pon/airoha-pon-daemons/src/Cargo.toml": "21d528bc4838a27bdab3a8d4c06af3c8c1127d89b2c6aec57469125bc87bfe6c",
     "local_packages/pon/airoha-pon-daemons/src/LICENSE": "eba195499622228352fa124cccf07f5acec8e122f2e70c201831c071778a1fbc",
     "local_packages/pon/airoha-pon-daemons/src/.gitignore": "306fd52e74fca6746e12acc750f232de15e71da917756a1270d74c91f5eb7368",
