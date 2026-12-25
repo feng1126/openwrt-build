@@ -5,6 +5,8 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
+from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,6 +40,18 @@ if __name__ == '__main__':
         raise SystemExit('Cannot determine uhttpd source revision')
     revision = version.group(1)
     print('Checking uhttpd source revision:', revision)
-    with urlopen(f'https://raw.githubusercontent.com/openwrt/uhttpd/{revision}/ucode.c', timeout=45) as response:
-        source = response.read().decode()
+    url = f'https://raw.githubusercontent.com/openwrt/uhttpd/{revision}/ucode.c'
+    for attempt in range(5):
+        try:
+            with urlopen(url, timeout=45) as response:
+                source = response.read().decode()
+            break
+        except (HTTPError, URLError, TimeoutError) as error:
+            if isinstance(error, HTTPError) and error.code not in (429, 500, 502, 503, 504):
+                raise
+            if attempt == 4:
+                raise
+            delay = 2 ** attempt
+            print(f'uhttpd source download failed ({error}); retrying in {delay}s', flush=True)
+            time.sleep(delay)
     install(tree, source)
