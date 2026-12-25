@@ -953,3 +953,9 @@ msgstr "原生校准"
 
 msgid "A2 fallback (measurement unverified)"
 msgstr "A2 回退值（测量未验证）"
+
+msgid "Optical module"
+msgstr "光模块"
+
+msgid "ALCL HGU port layout"
+msgstr "ALCL HGU 端口布局"
