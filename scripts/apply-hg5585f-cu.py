@@ -15,6 +15,8 @@ def main():
     dts_dir = tree / 'target/linux/airoha/dts'
     image = tree / 'target/linux/airoha/image/an7581.mk'
     config = tree / 'target/linux/airoha/Makefile'
+    kernel_config = tree / 'target/linux/airoha/an7581/config-6.18'
+    kernel_patches = tree / 'target/linux/airoha/patches-6.18'
     if 'KERNEL_PATCHVER:=6.18' not in config.read_text():
         raise SystemExit('HG5585F CU port requires Airoha Linux 6.18')
     original = image.read_text()
@@ -27,6 +29,23 @@ def main():
         if target.exists():
             raise SystemExit(f'Board file already exists: {target}')
         shutil.copy2(board_file, target)
+    soc_dts = dts_dir / 'an7581.dtsi'
+    soc_text = soc_dts.read_text()
+    anchor = '\t\tmmc0: mmc@1fa0e000 {'
+    if soc_text.count(anchor) != 1 or 'pnand: nand-controller@1fa11000' in soc_text:
+        raise SystemExit('AN7581 SoC DTS changed; review parallel NAND port')
+    nodes = (BOARD / 'pnand-nodes.dtsi').read_text()
+    soc_dts.write_text(soc_text.replace(anchor, nodes + '\n' + anchor))
+    for kernel_patch in sorted((BOARD / 'kernel-patches').glob('*.patch')):
+        target = kernel_patches / kernel_patch.name
+        if target.exists():
+            raise SystemExit(f'Kernel patch already exists: {target}')
+        shutil.copy2(kernel_patch, target)
+    config_text = kernel_config.read_text()
+    for symbol in ('CONFIG_MTD_NAND_ECC_MEDIATEK=y', 'CONFIG_MTD_NAND_MTK=y'):
+        if symbol not in config_text:
+            config_text += '\n' + symbol
+    kernel_config.write_text(config_text.rstrip() + '\n')
     image.write_text(original.rstrip() + '\n\n' + (BOARD / 'image.mk').read_text())
     print('Installed HG5585F CU DTS, factory UBI layout and image profile')
 
