@@ -6,12 +6,8 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=dns2socks
 PKG_VERSION:=2.1
-PKG_RELEASE:=2
-
-PKG_SOURCE:=SourceCode.zip
-PKG_SOURCE_URL:=https://github.com/Openwrt-Passwall/openwrt-passwall-packages/releases/download/dns2socks
-PKG_SOURCE_DATE:=2020-02-18
-PKG_HASH:=406b5003523577d39da66767adfe54f7af9b701374363729386f32f6a3a995f4
+# Source vendored from Openwrt-Passwall/openwrt-passwall-packages @ dbfcde844f84613eb6af24fbc4d59623bb5cbd6b
+PKG_RELEASE:=3
 
 PKG_MAINTAINER:=ghostmaker
 PKG_LICENSE:=BSD-3-Clause
@@ -19,7 +15,10 @@ PKG_LICENSE_FILE:=LICENSE
 
 include $(INCLUDE_DIR)/package.mk
 
-UNZIP_CMD:=unzip -q -d $(PKG_BUILD_DIR) $(DL_DIR)/$(PKG_SOURCE)
+define Build/Prepare
+	mkdir -p $(PKG_BUILD_DIR)
+	$(CP) ./src/. $(PKG_BUILD_DIR)/
+endef
 
 define Package/dns2socks
   SECTION:=net
