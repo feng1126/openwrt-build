@@ -17,6 +17,7 @@ def main():
     config = tree / 'target/linux/airoha/Makefile'
     kernel_config = tree / 'target/linux/airoha/an7581/config-6.18'
     kernel_patches = tree / 'target/linux/airoha/patches-6.18'
+    network = tree / 'target/linux/airoha/an7581/base-files/etc/board.d/02_network'
     if 'KERNEL_PATCHVER:=6.18' not in config.read_text():
         raise SystemExit('HG5585F CU port requires Airoha Linux 6.18')
     original = image.read_text()
@@ -24,6 +25,13 @@ def main():
         raise SystemExit('HG5585F CU already exists upstream; review before applying')
     if 'define Device/FitImageLzma' not in original:
         raise SystemExit('FIT image recipe changed; review HG5585F CU image definition')
+    network_text = network.read_text()
+    network_case = (BOARD / '02_network.case').read_text()
+    if 'fiberhome,hg5585f-cu)' not in network_text:
+        anchor = '\t*)\n\t\techo "Unsupported hardware. Network interfaces not initialized"'
+        if network_text.count(anchor) != 1:
+            raise SystemExit('AN7581 network defaults changed; review HG5585F CU LAN definition')
+        network.write_text(network_text.replace(anchor, network_case + anchor))
     for board_file in sorted((BOARD / 'dts').iterdir()):
         target = dts_dir / board_file.name
         if target.exists():
@@ -47,7 +55,7 @@ def main():
             config_text += '\n' + symbol
     kernel_config.write_text(config_text.rstrip() + '\n')
     image.write_text(original.rstrip() + '\n\n' + (BOARD / 'image.mk').read_text())
-    print('Installed HG5585F CU DTS, factory UBI layout and image profile')
+    print('Installed HG5585F CU LAN defaults, DTS, factory UBI layout and image profile')
 
 
 if __name__ == '__main__':

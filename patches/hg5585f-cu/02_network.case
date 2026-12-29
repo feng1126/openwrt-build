@@ -1,0 +1,3 @@
+	fiberhome,hg5585f-cu)
+		ucidef_set_interface_lan "lan1 lan2 lan3 lan4"
+		;;
