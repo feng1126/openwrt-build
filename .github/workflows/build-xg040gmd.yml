@@ -136,6 +136,7 @@ jobs:
             cp -a "../local_packages/$pkg/Makefile" "../local_packages/$pkg/files" "package/custom/$pkg/"
           done
           cp -a ../local_packages/luci-app-airoha-npu package/custom/luci-app-airoha-npu
+          cp -a ../local_packages/airoha-en7581-mt7916-npu-firmware package/custom/airoha-en7581-mt7916-npu-firmware
           cp -a ../local_packages/luci-app-wechatpush package/custom/luci-app-wechatpush
           cp -a ../local_packages/wrtbwmon package/custom/wrtbwmon
           cp -a ../local_packages/luci-app-socat package/custom/luci-app-socat
@@ -211,6 +212,7 @@ jobs:
             CONFIG_TARGET_airoha_an7581 \
             CONFIG_TARGET_airoha_an7581_DEVICE_fiberhome_hg5585f-cu \
             CONFIG_PACKAGE_airoha-en7581-npu-firmware \
+            CONFIG_PACKAGE_airoha-en7581-mt7916-npu-firmware \
             CONFIG_PACKAGE_kmod-nft-offload \
             CONFIG_PACKAGE_kmod-nft-fullcone \
             CONFIG_PACKAGE_firewall4 \
