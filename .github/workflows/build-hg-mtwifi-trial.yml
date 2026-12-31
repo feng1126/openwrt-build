@@ -25,6 +25,7 @@ jobs:
           git clone --depth 1 https://github.com/openwrt/openwrt.git openwrt
           git -C openwrt fetch --depth 1 origin 218fac3ebf7d68c9277de724252215edafa3085f
           git -C openwrt checkout --detach 218fac3ebf7d68c9277de724252215edafa3085f
+          mkdir -p openwrt/package/custom
           git clone --depth 1 https://github.com/jerrykuku/luci-theme-argon.git openwrt/package/custom/luci-theme-argon
       - name: Build mtwifi firmware
         run: bash build.sh
