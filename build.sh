@@ -8,6 +8,7 @@ if [[ ! -f "$work/target/linux/airoha/Makefile" && -f "$PWD/target/linux/airoha/
   work="$PWD"
 fi
 jobs=${HG_JOBS:-$(nproc)}
+download_jobs=${HG_DOWNLOAD_JOBS:-16}
 mkdir -p "$work/logs"
 exec > >(tee -a "$work/logs/build.log") 2>&1
 trap 'echo "Build failed at line $LINENO; see $work/logs/build.log" >&2' ERR
@@ -127,6 +128,8 @@ echo "Generating configuration (log: $work/logs/defconfig.log)"
 make defconfig > "$work/logs/defconfig.log" 2>&1
 grep -qx 'CONFIG_TARGET_airoha_an7581_DEVICE_fiberhome_hg5585f-cu=y' .config
 grep -qx 'CONFIG_PACKAGE_kmod-mtwifi-an7581=y' .config
+echo "Downloading sources with $download_jobs parallel jobs (log: $work/logs/download.log)"
+make -j"$download_jobs" download > "$work/logs/download.log" 2>&1
 echo "Compiling with $jobs jobs (log: $work/logs/compile.log)"
 make -j"$jobs" V=s > "$work/logs/compile.log" 2>&1
 echo "Build complete: $work/bin/targets/airoha/an7581"
