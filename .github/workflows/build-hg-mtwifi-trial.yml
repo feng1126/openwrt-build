@@ -6,6 +6,10 @@ on:
     branches:
       - hg5585f-cu-mtwifi-trial
 
+concurrency:
+  group: hg5585f-cu-mtwifi-trial
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-24.04
