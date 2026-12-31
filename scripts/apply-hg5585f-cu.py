@@ -55,6 +55,13 @@ def main():
             config_text += '\n' + symbol
     kernel_config.write_text(config_text.rstrip() + '\n')
     image.write_text(original.rstrip() + '\n\n' + (BOARD / 'image.mk').read_text())
+    platform = tree / 'target/linux/airoha/an7581/base-files/lib/upgrade/platform.sh'
+    platform_text = platform.read_text()
+    upgrade_anchor = '\t\tnokia,xg-040g-md-ubi|\\\n\t\tquantum,q1000k-ubi)'
+    if platform_text.count(upgrade_anchor) != 1:
+        raise SystemExit('AN7581 upgrade dispatch changed; review HG FIT upgrade path')
+    platform_text = platform_text.replace(upgrade_anchor, '\t\tfiberhome,hg5585f-cu|\\\n' + upgrade_anchor)
+    platform.write_text(platform_text)
     print('Installed HG5585F CU LAN defaults, DTS, factory UBI layout and image profile')
 
 
