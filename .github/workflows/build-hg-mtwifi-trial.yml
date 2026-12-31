@@ -10,6 +10,12 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 360
+    env:
+      HG_HTTP_PROXY: ${{ secrets.HG_HTTP_PROXY }}
+      HG_HTTPS_PROXY: ${{ secrets.HG_HTTPS_PROXY }}
+      HG_ALL_PROXY: ${{ secrets.HG_ALL_PROXY }}
+      HG_NO_PROXY: ${{ vars.HG_NO_PROXY }}
+      HG_DOWNLOAD_JOBS: ${{ vars.HG_DOWNLOAD_JOBS || '16' }}
     steps:
       - uses: actions/checkout@v4
       - name: Free build space

@@ -9,6 +9,12 @@ if [[ ! -f "$work/target/linux/airoha/Makefile" && -f "$PWD/target/linux/airoha/
 fi
 jobs=${HG_JOBS:-$(nproc)}
 download_jobs=${HG_DOWNLOAD_JOBS:-16}
+# Standard proxy variables are inherited by Git, curl and OpenWrt downloaders.
+# HG_* overrides let callers configure them without changing the host environment.
+if [[ -n ${HG_HTTP_PROXY:-} ]]; then export http_proxy="$HG_HTTP_PROXY" HTTP_PROXY="$HG_HTTP_PROXY"; fi
+if [[ -n ${HG_HTTPS_PROXY:-} ]]; then export https_proxy="$HG_HTTPS_PROXY" HTTPS_PROXY="$HG_HTTPS_PROXY"; fi
+if [[ -n ${HG_ALL_PROXY:-} ]]; then export all_proxy="$HG_ALL_PROXY" ALL_PROXY="$HG_ALL_PROXY"; fi
+if [[ -n ${HG_NO_PROXY:-} ]]; then export no_proxy="$HG_NO_PROXY" NO_PROXY="$HG_NO_PROXY"; fi
 mkdir -p "$work/logs"
 exec > >(tee -a "$work/logs/build.log") 2>&1
 trap 'echo "Build failed at line $LINENO; see $work/logs/build.log" >&2' ERR
