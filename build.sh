@@ -71,6 +71,20 @@ for pkg in default-settings autosamba automount; do
   mkdir -p "$work/package/custom/$pkg"
   cp -a "local_packages/$pkg/Makefile" "local_packages/$pkg/files" "$work/package/custom/$pkg/"
 done
+# HG uses LAN 192.168.1.0/24 so it cannot overlap a 10.10.10.0/24 WAN.
+sed -i "s/network.lan.ipaddr='10.10.10.10'/network.lan.ipaddr='192.168.1.1'/" "$work/package/custom/default-settings/files/99-default-settings"
+cat >> "$work/package/custom/default-settings/files/99-default-settings" <<'EOF'
+
+# Allow LuCI on the HG WAN IPv4 address.
+uci set firewall.wan_luci=rule
+uci set firewall.wan_luci.name='Allow-LuCI-from-WAN-IPv4'
+uci set firewall.wan_luci.src='wan'
+uci set firewall.wan_luci.proto='tcp'
+uci set firewall.wan_luci.dest_port='80 443'
+uci set firewall.wan_luci.family='ipv4'
+uci set firewall.wan_luci.target='ACCEPT'
+uci commit firewall
+EOF
 for pkg in luci-app-airoha-npu airoha-en7581-mt7916-npu-firmware luci-app-wechatpush wrtbwmon luci-app-socat luci-app-zerotier luci-app-natmapt natmapt npc luci-app-nps luci-app-adguardhome; do
   cp -a "local_packages/$pkg" "$work/package/custom/$pkg"
 done
