@@ -1,0 +1,33 @@
+--- a/mt_wifi/embedded/common/cmm_profile.c
++++ b/mt_wifi/embedded/common/cmm_profile.c
+@@ -340,6 +340,9 @@
+ 
+ 	for (i = 0, macptr = rstrtok(Buffer, ";"); macptr; macptr = rstrtok(NULL, ";"), i++) {
+ 		Channel = os_str_tol(macptr, 0, 10);
++		MTWF_DBG(pAd, DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_WARN,
++			 "HG channel profile: index=%u requested=%u dbdc=%u\n",
++			 i, Channel, pAd->CommonCfg.dbdc_mode);
+ #ifdef CONFIG_AP_SUPPORT
+ 
+ 		IF_DEV_CONFIG_OPMODE_ON_AP(pAd) {
+@@ -375,8 +378,8 @@
+ 							}
+ 						} else if ((0 < Channel) && (Channel <= 14)) {
+ 							/* Handle channel 1 ~ 14 case for 2G/6G */
+-							if ((i == 0) && WMODE_CAP_2G(wdev->PhyMode)) {
+-								/* i = 0 for 2G Band. */
++							if ((i == 1) && WMODE_CAP_2G(wdev->PhyMode)) {
++								/* DEFAULT_5G_PROFILE puts 2G in the second slot. */
+ 								if (!pAd->ApCfg.bAutoChannelAtBootup[DBDC_BAND0])
+ 									wdev->channel = Channel;
+ 								else if (pAd->ApCfg.bAutoChannelAtBootup[DBDC_BAND0])
+@@ -401,6 +404,9 @@
+ #endif
+ 								}
+ 						}
++						MTWF_DBG(pAd, DBG_CAT_ALL, DBG_SUBCAT_ALL, DBG_LVL_WARN,
++							 "HG channel result: index=%u bss=%u phy=%u channel=%u\n",
++							 i, j, wdev->PhyMode, wdev->channel);
+ 					} else if (0 < Channel) {
+ 							if (!pAd->ApCfg.bAutoChannelAtBootup[DBDC_BAND0]) {
+ 								wdev->channel = Channel;
