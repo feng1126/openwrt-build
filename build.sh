@@ -16,6 +16,8 @@ if [[ ! -f "$work/target/linux/airoha/Makefile" ]]; then
   echo "OpenWrt source not found at $work; set OPENWRT_DIR to its path." >&2
   exit 1
 fi
+echo 'Clearing OpenWrt download and build caches for a full rebuild.'
+rm -rf -- "$work/build_dir" "$work/staging_dir" "$work/tmp" "$work/bin" "$work/.ccache" "$work/dl"
 if [[ -d "$work/.git" && -n $(git -C "$work" status --porcelain --untracked-files=no) ]]; then
   echo 'Restoring tracked OpenWrt source files before applying patches.'
   git -C "$work" restore --staged --worktree .
