@@ -2,6 +2,9 @@ name: Build HG5585F CU mtwifi trial
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - hg5585f-cu-mtwifi-trial
 
 jobs:
   build:
