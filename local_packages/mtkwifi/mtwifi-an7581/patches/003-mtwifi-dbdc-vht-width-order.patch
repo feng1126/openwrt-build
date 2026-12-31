@@ -1,0 +1,17 @@
+--- a/mt_wifi/embedded/common/multi_profile.c
++++ b/mt_wifi/embedded/common/multi_profile.c
+@@ -3161,8 +3161,13 @@
+ 	UCHAR dbdc_mode = 0;
+ #endif /* n DEFAULT_5G_PROFILE*/
+ 
+-	/*merge VHT_BW*/
++	/* DEFAULT_5G_PROFILE passes the 2.4 GHz profile first here, while
++	 * pf1 and the merged first band refer to 5 GHz. Keep their order. */
++	#ifdef DEFAULT_5G_PROFILE
++	if (multi_profile_merge_perbss(data, "VHT_BW", buf2, buf1, final, MPF_APPEND_BSS0) != NDIS_STATUS_SUCCESS)
++	#else
+ 	if (multi_profile_merge_perbss(data, "VHT_BW", buf1, buf2, final, MPF_APPEND_BSS0) != NDIS_STATUS_SUCCESS)
++	#endif
+ 		return NDIS_STATUS_FAILURE;
+ 
+ 	/*merge VHT_SGI*/

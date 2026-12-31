@@ -1,0 +1,5 @@
+/etc/config/wireless
+/etc/wireless/l1profile.dat
+/etc/wireless/mediatek/DBDC_card0.dat
+/etc/wireless/mediatek/mt7916-ax7800.dbdc.b0.dat
+/etc/wireless/mediatek/mt7916-ax7800.dbdc.b1.dat

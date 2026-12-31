@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# Local equivalent of the HG5585F-CU mtwifi workflow. Run on Linux with
+# OpenWrt build dependencies installed: cd /path/to/openwrt-build && bash build.sh
+set -Eeuo pipefail
+repo=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+work=${OPENWRT_DIR:-"$repo/openwrt"}
+if [[ ! -f "$work/target/linux/airoha/Makefile" && -f "$PWD/target/linux/airoha/Makefile" ]]; then
+  work="$PWD"
+fi
+jobs=${HG_JOBS:-$(nproc)}
+mkdir -p "$work/logs"
+exec > >(tee -a "$work/logs/build.log") 2>&1
+trap 'echo "Build failed at line $LINENO; see $work/logs/build.log" >&2' ERR
+
+if [[ ! -f "$work/target/linux/airoha/Makefile" ]]; then
+  echo "OpenWrt source not found at $work; set OPENWRT_DIR to its path." >&2
+  exit 1
+fi
+if [[ -d "$work/.git" && -n $(git -C "$work" status --porcelain --untracked-files=no) ]]; then
+  echo 'Restoring tracked OpenWrt source files before applying patches.'
+  git -C "$work" restore --staged --worktree .
+fi
+cd "$repo"
+# A previous interrupted build may leave untracked PON overlay files behind.
+# Remove only files that exactly match this repository's pinned overlay.
+python3 - "$repo" "$work" <<'PY'
+import json, pathlib, shutil, sys
+repo, source = map(pathlib.Path, sys.argv[1:])
+manifest = json.loads((repo / 'patches/pon/sources.json').read_text())
+for name, expected in manifest['overlay_base_sha256'].items():
+    if expected is not None:
+        continue
+    target = source / name
+    overlay = repo / 'patches/pon/overlay' / name
+    if target.exists() and target.read_bytes() == overlay.read_bytes():
+        target.unlink()
+        print(f'Removed stale generated PON overlay: {name}')
+installed = source / 'package/custom/pon'
+bundle = repo / 'local_packages/pon'
+def files(directory):
+    return {str(p.relative_to(directory)): p.read_bytes()
+            for p in directory.rglob('*') if p.is_file()}
+if installed.exists():
+    if files(installed) == files(bundle):
+        shutil.rmtree(installed)
+        print('Removed stale generated PON package copy')
+for name in ('dts', 'kernel-patches'):
+    source_dir = repo / 'patches/hg5585f-cu' / name
+    target_dir = source / 'target/linux/airoha' / ('dts' if name == 'dts' else 'patches-6.18')
+    for original in source_dir.iterdir():
+        target = target_dir / original.name
+        if target.is_file() and target.read_bytes() == original.read_bytes():
+            target.unlink()
+            print(f'Removed stale generated HG file: {target.relative_to(source)}')
+for name in ('fullconenat-nft',):
+    installed = source / 'package/custom' / name
+    bundle = repo / 'local_packages' / name
+    if installed.exists() and files(installed) == files(bundle):
+        shutil.rmtree(installed)
+        print(f'Removed stale generated package: {name}')
+PY
+python3 scripts/apply-pon.py "$work"
+python3 scripts/apply-hg5585f-cu.py "$work"
+cp patches/hg5585f-cu/kernel-patches/142-net-wireless-expose-wext-for-mtwifi.patch "$work/target/linux/airoha/patches-6.18/"
+python3 scripts/apply-mtwifi-iwinfo.py "$work"
+python3 scripts/fix-uhttpd-ucode-status.py "$work"
+sed -i 's/kmod-mt7915e kmod-mt7916-firmware wpad-openssl/kmod-mtwifi-an7581 wifi-dats mtwifi-cfg luci-app-mtwifi-cfg wireless-tools iwinfo/' "$work/target/linux/airoha/image/an7581.mk"
+cat configs/hg5585f-cu-mtwifi.kernel.config >> "$work/target/linux/airoha/an7581/config-6.18"
+mkdir -p "$work/package/custom"
+for pkg in default-settings autosamba automount; do
+  mkdir -p "$work/package/custom/$pkg"
+  cp -a "local_packages/$pkg/Makefile" "local_packages/$pkg/files" "$work/package/custom/$pkg/"
+done
+for pkg in luci-app-airoha-npu airoha-en7581-mt7916-npu-firmware luci-app-wechatpush wrtbwmon luci-app-socat luci-app-zerotier luci-app-natmapt natmapt npc luci-app-nps luci-app-adguardhome; do
+  cp -a "local_packages/$pkg" "$work/package/custom/$pkg"
+done
+for pkg in mtwifi-an7581 wifi-dats datconf mtwifi-cfg luci-app-mtwifi-cfg; do
+  cp -a "local_packages/mtkwifi/$pkg" "$work/package/custom/$pkg"
+done
+cp -a local_packages/openwrt-passwall/luci-app-passwall "$work/package/custom/"
+cp -a local_packages/openwrt-passwall-packages/. "$work/package/custom/"
+if [[ ! -d "$work/package/custom/luci-theme-argon" ]]; then
+  echo 'Missing local luci-theme-argon in openwrt/package/custom/' >&2
+  exit 1
+fi
+cd "$work"
+sed -i '/^src-git video /d' feeds.conf.default
+./scripts/feeds update -a
+./scripts/feeds install -a
+rm -f package/feeds/luci/luci-app-adguardhome
+if [[ -d feeds/luci/.git ]]; then
+  git -C feeds/luci restore --staged --worktree applications/luci-app-firewall
+fi
+cd "$repo"
+python3 scripts/fix-zerotier-config-path.py "$work"
+python3 scripts/fix-smartdns-status.py "$work"
+python3 scripts/apply-fullcone.py "$work"
+cd "$work"
+cp "$repo/configs/hg5585f-cu.config" .config
+sed -i '/^CONFIG_PACKAGE_kmod-mt7915e=/d; /^CONFIG_PACKAGE_kmod-mt7916-firmware=/d' .config
+cat >> .config <<'EOF'
+# CONFIG_PACKAGE_kmod-mt7915e is not set
+# CONFIG_PACKAGE_kmod-mt7916-firmware is not set
+CONFIG_PACKAGE_kmod-mtwifi-an7581=y
+CONFIG_PACKAGE_wifi-dats=y
+CONFIG_PACKAGE_mtwifi-cfg=y
+CONFIG_PACKAGE_luci-app-mtwifi-cfg=y
+CONFIG_PACKAGE_wireless-tools=y
+EOF
+echo "Generating configuration (log: $work/logs/defconfig.log)"
+make defconfig > "$work/logs/defconfig.log" 2>&1
+grep -qx 'CONFIG_TARGET_airoha_an7581_DEVICE_fiberhome_hg5585f-cu=y' .config
+grep -qx 'CONFIG_PACKAGE_kmod-mtwifi-an7581=y' .config
+echo "Compiling with $jobs jobs (log: $work/logs/compile.log)"
+make -j"$jobs" V=s > "$work/logs/compile.log" 2>&1
+echo "Build complete: $work/bin/targets/airoha/an7581"

@@ -1,0 +1,17 @@
+#!/bin/sh
+# Prepare the vendor driver's fallback EEPROM from this board's factory UBI volume.
+[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = 'fiberhome,hg5585f-cu' ] || exit 0
+. /lib/upgrade/nand.sh
+ubidev=$(nand_find_ubi ubi)
+[ -n "$ubidev" ] || exit 1
+volume=$(nand_find_volume "$ubidev" factory)
+[ -n "$volume" ] || exit 1
+umask 077
+calfile=$(mktemp /lib/firmware/.mt7916-vendor.XXXXXX) || exit 1
+trap 'rm -f "$calfile"' EXIT
+dd if="/dev/$volume" of="$calfile" bs=4096 skip=1 count=1 2>/dev/null || exit 1
+[ "$(wc -c < "$calfile")" -eq 4096 ] || exit 1
+[ "$(hexdump -v -n 2 -e '1/1 "%02x"' "$calfile")" = 1679 ] || exit 1
+mv "$calfile" /lib/firmware/MT7916_EEPROM.bin
+trap - EXIT
+exit 0

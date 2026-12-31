@@ -1,0 +1,16 @@
+--- a/mt_wifi/os/linux/ap_ioctl.c
++++ b/mt_wifi/os/linux/ap_ioctl.c
+@@ -335,8 +335,11 @@
+ 	if (dev->netdev_ops->ndo_do_ioctl) {
+ 		ret = dev->netdev_ops->ndo_do_ioctl(dev, (struct ifreq *)wreq, info->cmd);
+ 	} else {
+-		return -EOPNOTSUPP;
+-	}
++		ret = rt28xx_ioctl(dev, (struct ifreq *)wreq, info->cmd);
++	}
++	if (ret == -EOPNOTSUPP && info->cmd >= SIOCIWFIRSTPRIV)
++		pr_warn_ratelimited("mt_wifi private ioctl: if=%s cmd=%#x ndo=%d\n",
++				dev->name, info->cmd, !!dev->netdev_ops->ndo_do_ioctl);
+ 
+ 	if (ret != NDIS_STATUS_SUCCESS || !IW_IS_GET(info->cmd) || NULL == extra)
+ 		return ret;

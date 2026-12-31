@@ -1,0 +1,6 @@
+#!/bin/sh
+
+[ "${ACTION}" = "add" ] && [ "${INTERFACE%%[0-9]}" = "ra" ] && [ ! -f /etc/config/wireless ] && {
+	/sbin/wifi config
+	/sbin/wifi up
+}
