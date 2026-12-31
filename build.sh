@@ -10,6 +10,7 @@ fi
 jobs=${HG_JOBS:-$(nproc)}
 download_jobs=${HG_DOWNLOAD_JOBS:-16}
 domestic_mirrors=${HG_DOMESTIC_MIRRORS:-$([[ ${GITHUB_ACTIONS:-} == true ]] && echo 0 || echo 1)}
+github_download_proxy=${HG_GITHUB_DOWNLOAD_PROXY:-$([[ ${GITHUB_ACTIONS:-} == true ]] && echo 0 || echo https://ghproxy.net)}
 # Standard proxy variables are inherited by Git, curl and OpenWrt downloaders.
 # HG_* overrides let callers configure them without changing the host environment.
 if [[ -n ${HG_HTTP_PROXY:-} ]]; then export http_proxy="$HG_HTTP_PROXY" HTTP_PROXY="$HG_HTTP_PROXY"; fi
@@ -148,6 +149,45 @@ for project in ('@DEBIAN', '@APACHE', '@GNU', '@KERNEL', '@GNOME'):
             host in url for host in ('mirrors.ustc.edu.cn/', 'mirrors.tuna.tsinghua.edu.cn/')
         ) else 1)
 path.write_text(json.dumps(mirrors, indent=4) + '\n')
+PY
+fi
+if [[ "$github_download_proxy" != 0 ]]; then
+  echo "Trying $github_download_proxy for GitHub file downloads; original URLs remain as fallbacks."
+  HG_GITHUB_DOWNLOAD_PROXY="$github_download_proxy" python3 - <<'PY'
+import os
+from pathlib import Path
+from urllib.parse import urlparse
+
+proxy = os.environ['HG_GITHUB_DOWNLOAD_PROXY'].rstrip('/')
+parsed = urlparse(proxy)
+if parsed.scheme != 'https' or not parsed.hostname or any(c in proxy for c in "'\n\r\\"):
+    raise SystemExit('HG_GITHUB_DOWNLOAD_PROXY must be an HTTPS URL or 0')
+path = Path('scripts/download.pl')
+source = path.read_text()
+anchor = '@mirrors = localmirrors();\n'
+addition = '''# Local build: try a GitHub file proxy first, then the original URL.
+my $github_file_proxy = '__PROXY__';
+@ARGV = map {
+    if (m!^https://(?:github\\.com|raw\\.githubusercontent\\.com|codeload\\.github\\.com)/!i) {
+        ($github_file_proxy . '/' . $_, $_)
+    } else {
+        ($_)
+    }
+} @ARGV;
+'''.replace('__PROXY__', proxy)
+if addition not in source:
+    if anchor not in source:
+        raise SystemExit('OpenWrt downloader changed: cannot insert GitHub proxy fallback')
+    path.write_text(source.replace(anchor, anchor + addition, 1))
+mirrors_path = Path('scripts/projectsmirrors.json')
+import json
+mirrors = json.loads(mirrors_path.read_text())
+github = mirrors.get('@GITHUB', [])
+proxied_raw = proxy + '/https://raw.githubusercontent.com'
+if proxied_raw not in github:
+    github.insert(0, proxied_raw)
+    mirrors['@GITHUB'] = github
+    mirrors_path.write_text(json.dumps(mirrors, indent=4) + '\n')
 PY
 fi
 echo "Downloading sources with $download_jobs parallel jobs (log: $work/logs/download.log)"
