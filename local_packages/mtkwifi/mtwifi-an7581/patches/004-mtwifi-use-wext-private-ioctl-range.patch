@@ -1,0 +1,11 @@
+--- a/mt_wifi/include/os/rt_os.h
++++ b/mt_wifi/include/os/rt_os.h
+@@ -147,7 +147,7 @@
+ 
+ 
+ enum {
+-	RTPRIV_IOCTL_SET = SIOCDEVPRIVATE,
++	RTPRIV_IOCTL_SET = SIOCIWFIRSTPRIV,
+ 	RTPRIV_IOCTL_SHOW,
+ 	RTPRIV_IOCTL_PHY_STATE,
+ 	RTPRIV_IOCTL_GSITESURVEY,
