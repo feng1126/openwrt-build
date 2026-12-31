@@ -9,6 +9,7 @@ if [[ ! -f "$work/target/linux/airoha/Makefile" && -f "$PWD/target/linux/airoha/
 fi
 jobs=${HG_JOBS:-$(nproc)}
 download_jobs=${HG_DOWNLOAD_JOBS:-16}
+domestic_mirrors=${HG_DOMESTIC_MIRRORS:-$([[ ${GITHUB_ACTIONS:-} == true ]] && echo 0 || echo 1)}
 # Standard proxy variables are inherited by Git, curl and OpenWrt downloaders.
 # HG_* overrides let callers configure them without changing the host environment.
 if [[ -n ${HG_HTTP_PROXY:-} ]]; then export http_proxy="$HG_HTTP_PROXY" HTTP_PROXY="$HG_HTTP_PROXY"; fi
@@ -134,6 +135,21 @@ echo "Generating configuration (log: $work/logs/defconfig.log)"
 make defconfig > "$work/logs/defconfig.log" 2>&1
 grep -qx 'CONFIG_TARGET_airoha_an7581_DEVICE_fiberhome_hg5585f-cu=y' .config
 grep -qx 'CONFIG_PACKAGE_kmod-mtwifi-an7581=y' .config
+if [[ "$domestic_mirrors" == 1 ]]; then
+  echo 'Prioritizing domestic mirrors already listed by OpenWrt; original sources remain as fallbacks.'
+  python3 - <<'PY'
+import json
+from pathlib import Path
+path = Path('scripts/projectsmirrors.json')
+mirrors = json.loads(path.read_text())
+for project in ('@DEBIAN', '@APACHE', '@GNU', '@KERNEL', '@GNOME'):
+    if project in mirrors:
+        mirrors[project].sort(key=lambda url: 0 if any(
+            host in url for host in ('mirrors.ustc.edu.cn/', 'mirrors.tuna.tsinghua.edu.cn/')
+        ) else 1)
+path.write_text(json.dumps(mirrors, indent=4) + '\n')
+PY
+fi
 echo "Downloading sources with $download_jobs parallel jobs (log: $work/logs/download.log)"
 make -j"$download_jobs" download > "$work/logs/download.log" 2>&1
 echo "Compiling with $jobs jobs (log: $work/logs/compile.log)"
