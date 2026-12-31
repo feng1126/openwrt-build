@@ -27,6 +27,13 @@ jobs:
           git -C openwrt checkout --detach 218fac3ebf7d68c9277de724252215edafa3085f
           mkdir -p openwrt/package/custom
           git clone --depth 1 https://github.com/jerrykuku/luci-theme-argon.git openwrt/package/custom/luci-theme-argon
+      - name: Restore downloaded sources
+        uses: actions/cache@v4
+        with:
+          path: openwrt/dl
+          key: hg5585f-cu-dl-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: |
+            hg5585f-cu-dl-${{ runner.os }}-
       - name: Build mtwifi firmware
         run: bash build.sh
       - name: Upload firmware and build logs
