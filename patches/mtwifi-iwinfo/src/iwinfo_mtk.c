@@ -448,6 +448,11 @@ static int mtk_get_assoclist(const char *dev, char *buf, int *len)
 		free(table);
 		return -1;
 	}
+	if (table->Num > sizeof(table->Entry) / sizeof(table->Entry[0]) ||
+	    table->Num > *len / sizeof(struct iwinfo_assoclist_entry)) {
+		free(table);
+		return -1;
+	}
 
 	*len = 0;
 
@@ -649,7 +654,7 @@ static int mtk_get_scanlist(const char *dev, char *buf, int *len)
 static int mtk_get_freqlist(const char *dev, char *buf, int *len)
 {
 	struct iwreq wrq;
-	struct channel_list_basic ch_list;
+	struct channel_list_basic ch_list = {};
 	struct iwinfo_freqlist_entry entry;
 	char ifname[IFNAMSIZ];
 	int i, bl;
@@ -671,6 +676,9 @@ static int mtk_get_freqlist(const char *dev, char *buf, int *len)
 
 	if (mtk_ioctl(ifname, RT_PRIV_IOCTL, &wrq) >= 0)
 	{
+		if (ch_list.ChListNum > sizeof(ch_list.ChList) / sizeof(ch_list.ChList[0]) ||
+		    ch_list.ChListNum > *len / sizeof(struct iwinfo_freqlist_entry))
+			return -1;
 		bl = 0;
 		for (i = 0; i < ch_list.ChListNum; i++)
 		{
