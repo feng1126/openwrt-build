@@ -1,0 +1,64 @@
+--- a/mt_wifi/embedded/ap/ap.c
++++ b/mt_wifi/embedded/ap/ap.c
+@@ -25,6 +25,20 @@
+ */
+ 
+ #include "rt_config.h"
++#ifdef RACTRL_FW_OFFLOAD_SUPPORT
++
++/* A sleeping station is not dead merely because it has no IP traffic.
++ * Require firmware-confirmed failed wireless probes before overriding PS.
++ * TWT stations remain protected by the caller's existing TWT branch.
++ */
++static inline int hg_ps_sta_unresponsive(unsigned int idle, unsigned int keepalive,
++ unsigned int probing, unsigned int reports, unsigned int successes,
++ unsigned int failures, unsigned int threshold)
++{
++ return keepalive > 0 && idle >= 60 && probing && reports > 0 &&
++        successes == 0 && failures >= (threshold < 3 ? 3 : threshold);
++}
++#endif
+ #define VLAN_HDR_LEN	4
+ #define MCAST_WCID_TO_REMOVE 0 /* Pat: TODO */
+ #ifdef TR181_SUPPORT
+@@ -3894,7 +3908,7 @@
+ 		}
+ 
+ 		/* StaIdleTimeout(TU) * 1024/1000 -> StaIdleTimeout(sec) */
+-		if (pEntry->NoDataIdleCount > (pEntry->StaIdleTimeout * 1024) / 1000) {
++		if (pEntry->NoDataIdleCount > (sta_idle_timeout * 1024) / 1000) {
+ #ifdef VERIFICATION_MODE
+ 			if (pAd->veri_ctrl.skip_ageout == TRUE) {
+ 				MTWF_DBG(pAd, DBG_CAT_AP, DBG_SUBCAT_ALL, DBG_LVL_INFO,
+@@ -3916,7 +3930,14 @@
+ 					AP have no way to know that the PwrSaving STA is leaving or not.
+ 					So do not disconnect for PwrSaving STA.
+ 				*/
+-				if (pEntry->PsMode != PWR_SAVE)
++				if (pEntry->PsMode != PWR_SAVE
++#ifdef RACTRL_FW_OFFLOAD_SUPPORT
++                || hg_ps_sta_unresponsive(pEntry->NoDataIdleCount,
++                    pMbss->StationKeepAliveTime, pEntry->bTxPktChk,
++                    pEntry->TxStatRspCnt, pEntry->TotalTxSuccessCnt,
++                    pEntry->ContinueTxFailCnt, pAd->ApCfg.EntryLifeCheck)
++#endif
++                )
+ #endif
+ 				{
+ 					bDisconnectSta = TRUE;
+@@ -3982,7 +4003,14 @@
+ 				AP have no way to know that the PwrSaving STA is leaving or not.
+ 				So do not disconnect for PwrSaving STA.
+ 			*/
+-			if (pEntry->PsMode != PWR_SAVE)
++			if (pEntry->PsMode != PWR_SAVE
++#ifdef RACTRL_FW_OFFLOAD_SUPPORT
++                || hg_ps_sta_unresponsive(pEntry->NoDataIdleCount,
++                    pMbss->StationKeepAliveTime, pEntry->bTxPktChk,
++                    pEntry->TxStatRspCnt, pEntry->TotalTxSuccessCnt,
++                    pEntry->ContinueTxFailCnt, pAd->ApCfg.EntryLifeCheck)
++#endif
++                )
+ #endif
+ 			{
+ 				bDisconnectSta = TRUE;

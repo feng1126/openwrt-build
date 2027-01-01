@@ -83,6 +83,10 @@ python3 scripts/apply-pon.py "$work"
 python3 scripts/apply-hg5585f-cu.py "$work"
 cp patches/hg5585f-cu/kernel-patches/142-net-wireless-expose-wext-for-mtwifi.patch "$work/target/linux/airoha/patches-6.18/"
 python3 scripts/apply-mtwifi-iwinfo.py "$work"
+# The local mtwifi path does not copy the shared files/ overlay wholesale.
+for default in 96-hg5585f-leds 97-hg5585f-retire-client-guard; do
+  install -Dm755 "$repo/files/etc/uci-defaults/$default" "$work/files/etc/uci-defaults/$default"
+done
 python3 scripts/fix-uhttpd-ucode-status.py "$work"
 sed -i 's/kmod-mt7915e kmod-mt7916-firmware wpad-openssl/kmod-mtwifi-an7581 wifi-dats mtwifi-cfg luci-app-mtwifi-cfg wifi-scripts wireless-tools iwinfo/' "$work/target/linux/airoha/image/an7581.mk"
 cat configs/hg5585f-cu-mtwifi.kernel.config >> "$work/target/linux/airoha/an7581/config-6.18"

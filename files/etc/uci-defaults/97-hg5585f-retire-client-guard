@@ -1,0 +1,16 @@
+#!/bin/sh
+# Retire only our temporary per-phone workaround after the generic driver fix.
+set -eu
+[ "$(cat /tmp/sysinfo/board_name)" = 'fiberhome,hg5585f-cu' ] || exit 0
+script=/usr/sbin/x200-assoc-guard
+[ -f "$script" ] || exit 0
+grep -qF '# Only the two MACs verified as this phone are eligible for cleanup.' "$script" || exit 0
+if [ -x /etc/init.d/x200-assoc-guard ]; then
+ /etc/init.d/x200-assoc-guard stop
+ /etc/init.d/x200-assoc-guard disable
+fi
+rm -f "$script" /etc/init.d/x200-assoc-guard /tmp/x200-guard-ra0 /tmp/x200-guard-rai0
+if [ -f /etc/sysupgrade.conf ]; then
+ sed -i '\|^/usr/sbin/x200-assoc-guard$|d; \|^/etc/init.d/x200-assoc-guard$|d' /etc/sysupgrade.conf
+fi
+exit 0

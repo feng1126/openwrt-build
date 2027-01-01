@@ -175,3 +175,23 @@ covers DFS channels. Disabling coexistence does not override a client's 20 MHz
 capability declaration. IgmpSnEnable enables group-aware snooping/cloning, not
 a general ARP/mDNS/broadcast conversion switch; unknown-group handling depends
 on build options. Keep it unchanged until multicast compatibility is tested.
+
+### Association freshness and panel LEDs
+
+The MT7916 profiles previously disabled `StationKeepAlive`. Enable 15-second
+wireless null-frame probes for every AP, including generated profiles restored
+across upgrades. This lets the driver's own ACK/statistics logic refresh or age
+associations; DHCP lease names, IP ping responses and fixed client MAC addresses
+are not used to decide whether a wireless station is connected.
+
+Patch 015 also permits legacy power-save cleanup when firmware confirms failed
+probes: at least 60 seconds idle, a valid probing/statistics window, zero
+successful transmissions and the configured failure threshold (minimum three).
+Idle time alone never overrides the legacy power-save exemption. TWT's existing
+protection is retained and the age check now uses its adjusted idle timeout.
+Cleanup follows the driver's probing/aging schedule, not an immediate UI timer.
+
+`96-hg5585f-leds` adds missing LAN/WLAN defaults and uses the current Ethernet WAN
+port for `blue:wan-online`. That lamp indicates Ethernet link/activity, not
+Internet reachability. PON registration/LOS defaults and custom UCI LED sections
+are retained. WLAN activity currently follows the primary `ra0` interface.
