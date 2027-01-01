@@ -28,10 +28,7 @@ if [[ $(git -C "$work" rev-parse --show-toplevel) != "$work" ]]; then
   echo 'OPENWRT_DIR must be a separate OpenWrt Git checkout.' >&2
   exit 1
 fi
-if [[ $(git -C "$work" rev-parse HEAD) != 218fac3ebf7d68c9277de724252215edafa3085f ]]; then
-  echo 'This HG port requires OpenWrt commit 218fac3ebf7d68c9277de724252215edafa3085f.' >&2
-  exit 1
-fi
+echo "Using existing OpenWrt checkout: $work @ $(git -C "$work" rev-parse --short HEAD)"
 case "$update_feeds" in auto|0|1) ;; *) echo 'HG_UPDATE_FEEDS must be auto, 0 or 1' >&2; exit 1 ;; esac
 case "$clean_build" in 0|1) ;; *) echo 'HG_CLEAN must be 0 or 1' >&2; exit 1 ;; esac
 mkdir -p "$work/logs" "$work/.hg-build-cache"

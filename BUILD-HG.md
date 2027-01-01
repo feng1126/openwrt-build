@@ -8,7 +8,7 @@ bash build.sh
 OPENWRT_DIR=/path/to/openwrt HG_JOBS=8 bash build.sh
 ```
 
-需要 Linux 编译依赖、Python 3.8+、Git、flock，以及独立的 OpenWrt 源码目录，基础提交必须为 `218fac3ebf7d68c9277de724252215edafa3085f`。`package/custom/luci-theme-argon` 需提前准备。与原脚本一样，这个源码目录由脚本管理：每次恢复其中受 Git 管理的修改，再生成当前仓库的板级和包补丁。不要在这个目录保留手工源码修改。
+需要 Linux 编译依赖、Python 3.8+、Git、flock，以及独立的 OpenWrt 源码目录。直接使用现有 checkout，不要求固定提交、不自动 checkout 或拉取 OpenWrt 主源码。移植脚本仍要求 Airoha Linux 6.18 及匹配的补丁上下文；参考构建版本为 `218fac3ebf7d68c9277de724252215edafa3085f`，其他版本是否兼容以实际补丁校验为准。`package/custom/luci-theme-argon` 需提前准备。与原脚本一样，这个源码目录由脚本管理：每次恢复其中受 Git 管理的修改，再生成当前仓库的板级和包补丁。不要在这个目录保留手工源码修改。
 
 ## 默认复用与更新
 
