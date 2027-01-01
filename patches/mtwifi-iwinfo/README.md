@@ -128,8 +128,7 @@ python3 tests/test-mtwifi-operational.py /path/to/mt79xx_20250408-705eb4.tar.xz
 python3 tests/test-mtwifi-bw-diagnostics.py /path/to/mt79xx_20250408-705eb4.tar.xz
 ```
 
-The parser/ABI and extracted operational code run under ASan/UBSan. All thirteen
-patches apply without fuzz. The patched module also compiled against prepared
+The parser/ABI and extracted operational code run under ASan/UBSan. All patches apply without fuzz. The patched module also compiled against prepared
 Linux 6.18.71 headers with MAP R2 enabled. That isolated compile uses
 `KBUILD_MODPOST_WARN=1` because the target OpenWrt Module.symvers is unavailable;
 it does not replace a complete target firmware build or on-device validation.
@@ -141,3 +140,38 @@ without installing it system-wide or changing radio settings. Both radios
 returned channel and association lists, including RSSI and numeric RX fallback,
 while the older installed kernel did not implement the new OIDs. This checks
 backward compatibility, not the new kernel queries or power behavior on hardware.
+
+
+## DBDC receive routing (driver release 6)
+
+Patch `014-mtwifi-dbdc-rx-management.patch` ports the receive selection and
+channel fallback fix from `feff681` without duplicating patch 011's logging.
+Unassociated management frames select an MBSS by its hardware band binding,
+independent of DEFAULT_5G_PROFILE's array order. An active matching interface
+is preferred; a missing band is rejected. RX channel metadata takes precedence,
+with the selected interface channel as fallback instead of the adapter-wide
+last channel, which may belong to the other radio.
+
+```sh
+python3 tests/test-mtwifi-dbdc-rx.py /path/to/mt79xx_20250408-705eb4.tar.xz
+```
+
+The test reproduces both regressions on the unmodified vendor code and checks
+both profile orders, known/unknown peers, multiple BSSes, absent bands and scan
+channels. It also checks that diagnostics remain outside the queue lock.
+
+On-device validation of the preceding release 5 firmware confirmed 21/22 dBm
+management power reporting, 573/2401 Mbit/s interface rates, center channels and
+client RX metadata/counters. The same boot still recorded cross-band MLME
+events and kernel warnings in netdev address bookkeeping and WPA buffer
+annotations. Those warnings require separate investigation; they do not prove
+that DBDC routing accounts for all throughput problems. Patch 014 needs another
+firmware build and on-device validation.
+
+Existing defaults already have VHT_BW=2 on 5 GHz and HT_BSSCoexistence=0.
+Runtime UCI settings override generated profiles; applying default changes does
+not automatically change preserved settings. A 160 MHz channel starting at 36
+covers DFS channels. Disabling coexistence does not override a client's 20 MHz
+capability declaration. IgmpSnEnable enables group-aware snooping/cloning, not
+a general ARP/mDNS/broadcast conversion switch; unknown-group handling depends
+on build options. Keep it unchanged until multicast compatibility is tested.

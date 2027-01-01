@@ -1,0 +1,69 @@
+--- a/mt_wifi/embedded/ap/ap_data.c
++++ b/mt_wifi/embedded/ap/ap_data.c
+@@ -5166,10 +5166,25 @@
+ 			recv_wdev = pEntry->wdev;
+ #ifdef DBDC_MODE
+ 		else if (pAd->CommonCfg.dbdc_mode) {
+-			if (pRxBlk->band)
+-				recv_wdev = &pAd->ApCfg.MBSSID[pAd->ApCfg.BssidNumPerBand[DBDC_BAND0]].wdev;
+-			else
+-				recv_wdev = &pAd->ApCfg.MBSSID[MAIN_MBSSID].wdev;
++			UCHAR i;
++
++			/* DEFAULT_5G_PROFILE changes MBSSID order, not RX band IDs.
++			 * Select by the hardware binding instead of the array offset. */
++			recv_wdev = NULL;
++			for (i = 0; i < pAd->ApCfg.BssidNum; i++) {
++				struct wifi_dev *candidate = &pAd->ApCfg.MBSSID[i].wdev;
++
++				if (HcGetBandByWdev(candidate) != pRxBlk->band)
++					continue;
++				if (!recv_wdev)
++					recv_wdev = candidate;
++				if (candidate->if_up_down_state && candidate->DevInfo.WdevActive) {
++					recv_wdev = candidate;
++					break;
++				}
++			}
++			if (!recv_wdev)
++				return FALSE;
+ 		}
+ #endif	/* DBDC_MODE */
+ 
+--- a/mt_wifi/embedded/common/mlme.c
++++ b/mt_wifi/embedded/common/mlme.c
+@@ -5790,6 +5790,7 @@
+ 	IN UCHAR RxPhyMode)
+ {
+ 	ULONG Tail;
++	UCHAR recv_channel;
+ 	INT Machine = 0xff;
+ 	UINT32 TimeStampHigh, TimeStampLow;
+ 	PFRAME_802_11 pFrame = (PFRAME_802_11)Msg;
+@@ -5870,6 +5871,8 @@
+ 
+ 	orig_wdev = wdev;
+ 	msg_recv_wdev = wdev;
++	/* RX metadata wins during scans; fallback stays on this interface. */
++	recv_channel = rssi_info->Channel ? rssi_info->Channel : wdev->channel;
+ #ifdef CONFIG_AP_SUPPORT
+ #if defined(P2P_SUPPORT) || defined(RT_CFG80211_P2P_SUPPORT) || defined(CFG80211_MULTI_STA) || defined(APCLI_CFG80211_SUPPORT)
+ 	if (!pAd->CommonCfg.bApcliCfg80211Disabled) {
+@@ -6015,7 +6018,7 @@
+ 				{
+ 					/* adjust the ProbeRsp/Beacon to right wdev in same band */
+ 					UCHAR WdevBandIdx = DBDC_BAND0, ChBandIdx = DBDC_BAND0;
+-					UCHAR RecvCh = (rssi_info->Channel == 0) ? pAd->LatchRfRegs.Channel : rssi_info->Channel;
++					UCHAR RecvCh = recv_channel;
+ 
+ 					/* Check does this frame come from 6G device */
+ 					if (WMODE_CAP_6G(wdev->PhyMode)) {
+@@ -6215,7 +6218,7 @@
+ 	Queue->Entry[Tail].Signal = rssi_info->raw_snr;
+ 	Queue->Entry[Tail].Wcid = Wcid;
+ 	Queue->Entry[Tail].OpMode = (ULONG)OpMode;
+-	Queue->Entry[Tail].Channel = (rssi_info->Channel == 0) ? pAd->LatchRfRegs.Channel : rssi_info->Channel;
++	Queue->Entry[Tail].Channel = recv_channel;
+ 	Queue->Entry[Tail].Priv = 0;
+ 	Queue->Entry[Tail].RxPhyMode = RxPhyMode;
+ #ifdef CONFIG_AP_SUPPORT
