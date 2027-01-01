@@ -120,7 +120,7 @@ uci set firewall.wan_luci.family='ipv4'
 uci set firewall.wan_luci.target='ACCEPT'
 uci commit firewall
 EOF
-for pkg in luci-app-airoha-npu airoha-en7581-mt7916-npu-firmware luci-app-wechatpush wrtbwmon luci-app-socat luci-app-zerotier luci-app-natmapt natmapt npc luci-app-nps luci-app-adguardhome; do
+for pkg in luci-app-airoha-npu airoha-en7581-mt7916-npu-firmware luci-app-wechatpush wrtbwmon luci-app-socat luci-app-zerotier luci-app-natmapt natmapt luci-app-adguardhome; do
   sync_custom_package "$repo/local_packages/$pkg"
 done
 for pkg in mtwifi-an7581 wifi-dats datconf mtwifi-cfg luci-app-mtwifi-cfg; do
@@ -195,6 +195,10 @@ echo "Generating configuration (log: $work/logs/defconfig.log)"
 make defconfig > "$work/logs/defconfig.log" 2>&1
 grep -qx 'CONFIG_TARGET_airoha_an7581_DEVICE_fiberhome_hg5585f-cu=y' .config
 grep -qx 'CONFIG_PACKAGE_kmod-mtwifi-an7581=y' .config
+if grep -Eq '^CONFIG_PACKAGE_(nps|npc|luci-app-nps|luci-i18n-nps-[^=]+)=(y|m)$' .config; then
+  echo 'NPS packages must not be selected for firmware builds.' >&2
+  exit 1
+fi
 if [[ "$domestic_mirrors" == 1 ]]; then
   echo 'Prioritizing domestic mirrors already listed by OpenWrt; original sources remain as fallbacks.'
   python3 - <<'PY'

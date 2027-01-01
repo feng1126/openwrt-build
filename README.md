@@ -251,7 +251,7 @@ EN7572 校准诊断：A0 TX DDMI 回退只接受有效 A2 校准表中非擦除�
 
 ## NPS 客户端
 
-固件内置 `npc` v0.26.38 ARM64 官方发布客户端与 `luci-app-nps`，下载文件使用 SHA256 校验。入口为 **服务 → NPS 客户端**，支持连接配置、运行状态及启停。公网端口转发在 NPS 服务端管理。新安装默认不启用，不内置服务器地址或密钥；保留配置升级沿用 `/etc/config/npc` 的设置。
+固件不再编译或内置 `nps`、`npc` 和 `luci-app-nps`。本地及云端构建均检查最终配置，防止这些软件包被依赖重新选中。
 
 FullCone uses one IPv4 / IPv6 toggle in LuCI; enabling or disabling it updates both `fullcone` and `fullcone6`. IPv6 rules apply only to zones with IPv6 masquerading enabled; native IPv6 routing is unchanged.
 

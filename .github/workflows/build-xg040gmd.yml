@@ -143,8 +143,6 @@ jobs:
           cp -a ../local_packages/luci-app-zerotier package/custom/luci-app-zerotier
           cp -a ../local_packages/luci-app-natmapt package/custom/luci-app-natmapt
           cp -a ../local_packages/natmapt package/custom/natmapt
-          cp -a ../local_packages/npc package/custom/npc
-          cp -a ../local_packages/luci-app-nps package/custom/luci-app-nps
           cp -a ../local_packages/luci-app-adguardhome package/custom/luci-app-adguardhome
           cp ../local_packages/adguardhome-upstream.json ../build-logs/adguardhome-upstream.json
           python3 ../tests/test-adguardhome-service.py
@@ -249,8 +247,6 @@ jobs:
             CONFIG_PACKAGE_luci-app-wechatpush_Enable_Traffic_Monitoring \
             CONFIG_PACKAGE_wrtbwmon \
             CONFIG_PACKAGE_luci-app-socat \
-            CONFIG_PACKAGE_npc \
-            CONFIG_PACKAGE_luci-app-nps \
             CONFIG_PACKAGE_adguardhome \
             CONFIG_PACKAGE_luci-app-adguardhome \
             CONFIG_PACKAGE_luci-i18n-adguardhome-zh-cn \
@@ -280,6 +276,10 @@ jobs:
               exit 1
             fi
           done
+          if grep -Eq '^CONFIG_PACKAGE_(nps|npc|luci-app-nps|luci-i18n-nps-[^=]+)=(y|m)$' .config; then
+            echo '::error::NPS packages must not be included in the firmware'
+            exit 1
+          fi
           if grep -Eq '^CONFIG_PACKAGE_(mosdns|luci-app-mosdns|luci-i18n-mosdns-zh-cn)=(y|m)$' .config; then
             echo '::error::MosDNS must not be included in the firmware'
             exit 1
