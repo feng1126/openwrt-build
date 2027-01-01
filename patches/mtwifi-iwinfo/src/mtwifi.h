@@ -63,6 +63,26 @@ struct channel_list_basic {
 	UINT8 ChListNum;
 };
 
+/* OID_GET_CHAN_LIST (0x0998) returns the packed WAPP channel structure. */
+struct mtk_wapp_channel {
+	UINT8 channel;
+	UINT8 preference;
+	UINT16 cac_timer;
+} __attribute__((packed));
+
+struct mtk_wapp_channel_info {
+	UINT8 op_ch;
+	UINT8 op_class;
+	UINT16 band;
+	UINT8 ch_list_num;
+	UINT8 non_op_chn_num;
+	UINT16 dl_mcs;
+	struct mtk_wapp_channel ch_list[MAX_NUM_OF_CHANNELS + 1];
+	UINT8 non_op_ch_list[32];
+	UINT8 auto_skip_num;
+	UINT8 auto_skip[MAX_NUM_OF_CHANNELS + 1];
+} __attribute__((packed));
+
 #define RT_PRIV_IOCTL				(SIOCIWFIRSTPRIV + 0x01)
 #define RTPRIV_IOCTL_SET			(SIOCIWFIRSTPRIV + 0x02)
 #define RTPRIV_IOCTL_E2P			(SIOCIWFIRSTPRIV + 0x07)
