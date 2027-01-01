@@ -1,0 +1,21 @@
+#!/bin/sh /etc/rc.common
+START=95
+STOP=10
+
+start() {
+	[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = 'fiberhome,hg5585f-cu' ] || return 0
+	# netifd manages the radios when wifi-scripts is installed.
+	ubus list network.wireless 2>/dev/null | grep -q '^network.wireless$' && return 0
+	[ -d /sys/class/net/br-lan ] || return 1
+	ifconfig rai0 up || return 1
+	ifconfig ra0 up || return 1
+	ip link set rai0 master br-lan
+	ip link set ra0 master br-lan
+}
+
+stop() {
+	[ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = 'fiberhome,hg5585f-cu' ] || return 0
+	ubus list network.wireless 2>/dev/null | grep -q '^network.wireless$' && return 0
+	ifconfig ra0 down 2>/dev/null
+	ifconfig rai0 down 2>/dev/null
+}

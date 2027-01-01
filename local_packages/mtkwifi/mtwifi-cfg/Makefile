@@ -27,6 +27,8 @@ define Package/mtwifi-cfg/install
 	$(INSTALL_DIR) $(1)/lib/netifd/wireless/ $(1)/lib/wifi/
 
 	$(INSTALL_DIR) $(1)/etc/hotplug.d/net/
+	$(INSTALL_DIR) $(1)/etc/init.d/
+	$(INSTALL_BIN) ./files/mtwifi-fallback.init $(1)/etc/init.d/mtwifi-fallback
 
 	$(INSTALL_BIN) ./files/netifd/mtwifi.sh $(1)/lib/netifd/wireless/
 	$(INSTALL_BIN) ./files/mtwifi.sh $(1)/lib/wifi/

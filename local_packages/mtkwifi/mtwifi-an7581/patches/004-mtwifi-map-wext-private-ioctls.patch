@@ -1,0 +1,21 @@
+--- a/mt_wifi/os/linux/ap_ioctl.c
++++ b/mt_wifi/os/linux/ap_ioctl.c
+@@ -598,6 +598,18 @@
+ 		return -ENETDOWN;
+ 	}
+ 
++	/* WEXT private numbers are sparse; the post-5.6 vendor enum is not.
++	 * Translate only WEXT commands with a matching vendor handler. */
++	switch (cmd) {
++	case SIOCIWFIRSTPRIV + 0x02: cmd = RTPRIV_IOCTL_SET; break;
++	case SIOCIWFIRSTPRIV + 0x11: cmd = RTPRIV_IOCTL_SHOW; break;
++	case SIOCIWFIRSTPRIV + 0x0f: cmd = RTPRIV_IOCTL_GET_MAC_TABLE; break;
++	case SIOCIWFIRSTPRIV + 0x1d: cmd = RTPRIV_IOCTL_GET_DRIVER_INFO; break;
++	case SIOCIWFIRSTPRIV + 0x1f: cmd = RTPRIV_IOCTL_GET_MAC_TABLE_STRUCT; break;
++	case SIOCIWFIRSTPRIV + 0x0d: cmd = RTPRIV_IOCTL_GSITESURVEY; break;
++	default: break;
++	}
++
+ 	/*Get interface name from if dev, fix issue of ifname in struct iwreq
+ 	is invalid when use 32 bit user space + 64 bit kernel space*/
+ 	memcpy(wrq->ifr_ifrn.ifrn_name, net_dev->name, IFNAMSIZ);
