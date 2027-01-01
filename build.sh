@@ -9,6 +9,8 @@ if [[ ! -f "$work/target/linux/airoha/Makefile" && -f "$PWD/target/linux/airoha/
 fi
 jobs=${HG_JOBS:-$(nproc)}
 download_jobs=${HG_DOWNLOAD_JOBS:-16}
+update_feeds=${HG_UPDATE_FEEDS:-auto}
+clean_build=${HG_CLEAN:-0}
 domestic_mirrors=${HG_DOMESTIC_MIRRORS:-$([[ ${GITHUB_ACTIONS:-} == true ]] && echo 0 || echo 1)}
 github_download_proxy=${HG_GITHUB_DOWNLOAD_PROXY:-$([[ ${GITHUB_ACTIONS:-} == true ]] && echo 0 || echo https://ghproxy.net)}
 # Standard proxy variables are inherited by Git, curl and OpenWrt downloaders.
@@ -17,23 +19,40 @@ if [[ -n ${HG_HTTP_PROXY:-} ]]; then export http_proxy="$HG_HTTP_PROXY" HTTP_PRO
 if [[ -n ${HG_HTTPS_PROXY:-} ]]; then export https_proxy="$HG_HTTPS_PROXY" HTTPS_PROXY="$HG_HTTPS_PROXY"; fi
 if [[ -n ${HG_ALL_PROXY:-} ]]; then export all_proxy="$HG_ALL_PROXY" ALL_PROXY="$HG_ALL_PROXY"; fi
 if [[ -n ${HG_NO_PROXY:-} ]]; then export no_proxy="$HG_NO_PROXY" NO_PROXY="$HG_NO_PROXY"; fi
-mkdir -p "$work/logs"
-exec > >(tee -a "$work/logs/build.log") 2>&1
-trap 'echo "Build failed at line $LINENO; see $work/logs/build.log" >&2' ERR
-
 if [[ ! -f "$work/target/linux/airoha/Makefile" ]]; then
   echo "OpenWrt source not found at $work; set OPENWRT_DIR to its path." >&2
   exit 1
 fi
-echo 'Clearing build outputs while keeping downloaded source archives in dl/.'
-rm -rf -- "$work/build_dir" "$work/staging_dir" "$work/tmp" "$work/bin" "$work/.ccache"
-if [[ -d "$work/.git" && -n $(git -C "$work" status --porcelain --untracked-files=no) ]]; then
+work=$(cd "$work" && pwd)
+if [[ $(git -C "$work" rev-parse --show-toplevel) != "$work" ]]; then
+  echo 'OPENWRT_DIR must be a separate OpenWrt Git checkout.' >&2
+  exit 1
+fi
+if [[ $(git -C "$work" rev-parse HEAD) != 218fac3ebf7d68c9277de724252215edafa3085f ]]; then
+  echo 'This HG port requires OpenWrt commit 218fac3ebf7d68c9277de724252215edafa3085f.' >&2
+  exit 1
+fi
+case "$update_feeds" in auto|0|1) ;; *) echo 'HG_UPDATE_FEEDS must be auto, 0 or 1' >&2; exit 1 ;; esac
+case "$clean_build" in 0|1) ;; *) echo 'HG_CLEAN must be 0 or 1' >&2; exit 1 ;; esac
+mkdir -p "$work/logs" "$work/.hg-build-cache"
+# Source preparation and build outputs must not be shared by concurrent runs.
+exec 9>"$work/.hg-build-cache/build.lock"
+flock -n 9 || { echo 'Another HG build is using this OpenWrt checkout.' >&2; exit 1; }
+exec > >(tee -a "$work/logs/build.log") 2>&1
+trap 'echo "Build failed at line $LINENO; see $work/logs/build.log" >&2' ERR
+if [[ "$clean_build" == 1 ]]; then
+  echo 'Explicit clean build: removing outputs; keeping dl/ and .ccache/.'
+  rm -rf -- "$work/build_dir" "$work/staging_dir" "$work/tmp" "$work/bin"
+else
+  echo 'Incremental build: retaining build_dir/, staging_dir/, tmp/, bin/ and .ccache/.'
+fi
+python3 "$repo/scripts/hg-build-cache.py" begin "$work"
+if [[ -n $(git -C "$work" status --porcelain --untracked-files=no) ]]; then
   echo 'Restoring tracked OpenWrt source files before applying patches.'
   git -C "$work" restore --staged --worktree .
 fi
 cd "$repo"
-# A previous interrupted build may leave untracked PON overlay files behind.
-# Remove only files that exactly match this repository's pinned overlay.
+# Refresh the generated overlay paths, including an interrupted older build.
 python3 - "$repo" "$work" <<'PY'
 import json, pathlib, shutil, sys
 repo, source = map(pathlib.Path, sys.argv[1:])
@@ -42,31 +61,24 @@ for name, expected in manifest['overlay_base_sha256'].items():
     if expected is not None:
         continue
     target = source / name
-    overlay = repo / 'patches/pon/overlay' / name
-    if target.exists() and target.read_bytes() == overlay.read_bytes():
+    if target.is_file():
         target.unlink()
         print(f'Removed stale generated PON overlay: {name}')
 installed = source / 'package/custom/pon'
-bundle = repo / 'local_packages/pon'
-def files(directory):
-    return {str(p.relative_to(directory)): p.read_bytes()
-            for p in directory.rglob('*') if p.is_file()}
 if installed.exists():
-    if files(installed) == files(bundle):
-        shutil.rmtree(installed)
-        print('Removed stale generated PON package copy')
+    shutil.rmtree(installed)
+    print('Removed generated PON package copy for refresh')
 for name in ('dts', 'kernel-patches'):
     source_dir = repo / 'patches/hg5585f-cu' / name
     target_dir = source / 'target/linux/airoha' / ('dts' if name == 'dts' else 'patches-6.18')
     for original in source_dir.iterdir():
         target = target_dir / original.name
-        if target.is_file() and target.read_bytes() == original.read_bytes():
+        if target.is_file():
             target.unlink()
             print(f'Removed stale generated HG file: {target.relative_to(source)}')
 for name in ('fullconenat-nft',):
     installed = source / 'package/custom' / name
-    bundle = repo / 'local_packages' / name
-    if installed.exists() and files(installed) == files(bundle):
+    if installed.exists():
         shutil.rmtree(installed)
         print(f'Removed stale generated package: {name}')
 PY
@@ -78,8 +90,8 @@ python3 scripts/fix-uhttpd-ucode-status.py "$work"
 sed -i 's/kmod-mt7915e kmod-mt7916-firmware wpad-openssl/kmod-mtwifi-an7581 wifi-dats mtwifi-cfg luci-app-mtwifi-cfg wifi-scripts wireless-tools iwinfo/' "$work/target/linux/airoha/image/an7581.mk"
 cat configs/hg5585f-cu-mtwifi.kernel.config >> "$work/target/linux/airoha/an7581/config-6.18"
 mkdir -p "$work/package/custom"
-# These package copies are generated from this repository on every build.
-# Replace the whole copy so removed patches and old nested copies cannot survive.
+# Exact content synchronization removes stale patches without touching identical
+# files. The final source snapshot also preserves mtimes after overlay generation.
 sync_custom_package() {
   local package_source="$1"
   local package_name="${package_source##*/}"
@@ -88,8 +100,7 @@ sync_custom_package() {
     echo "Missing custom package: $package_source" >&2
     return 1
   fi
-  rm -rf -- "$package_target"
-  cp -a -- "$package_source" "$package_target"
+  python3 "$repo/scripts/hg-build-cache.py" sync "$package_source" "$package_target"
 }
 for pkg in default-settings autosamba automount; do
   sync_custom_package "$repo/local_packages/$pkg"
@@ -116,17 +127,47 @@ for pkg in mtwifi-an7581 wifi-dats datconf mtwifi-cfg luci-app-mtwifi-cfg; do
   diff -qr "$repo/local_packages/mtkwifi/$pkg" "$work/package/custom/$pkg"
 done
 sync_custom_package "$repo/local_packages/openwrt-passwall/luci-app-passwall"
-cp -a local_packages/openwrt-passwall-packages/. "$work/package/custom/"
+for package_source in "$repo/local_packages/openwrt-passwall-packages"/*; do
+  if [[ -f "$package_source/Makefile" ]]; then
+    sync_custom_package "$package_source"
+  fi
+done
+python3 "$repo/scripts/hg-build-cache.py" prune "$work"
 if [[ ! -d "$work/package/custom/luci-theme-argon" ]]; then
   echo 'Missing local luci-theme-argon in openwrt/package/custom/' >&2
   exit 1
 fi
 cd "$work"
 sed -i '/^src-git video /d' feeds.conf.default
-./scripts/feeds update -a
+feeds_signature=$(sha256sum feeds.conf.default | cut -d ' ' -f 1)
+previous_feeds_signature=$(cat .hg-build-cache/feeds.sha256 2>/dev/null || true)
+if [[ "$update_feeds" == 1 || ( "$update_feeds" == auto && ( "$feeds_signature" != "$previous_feeds_signature" || ! -d feeds/luci ) ) ]]; then
+  # Restore only feed files patched by this build, so their generated edits do
+  # not prevent a requested upstream feed update. They are reapplied below.
+  python3 - "$work" <<'PY'
+from pathlib import Path
+import subprocess
+import sys
+tree = Path(sys.argv[1])
+for feed in (tree / 'feeds').glob('*'):
+    if not feed.is_dir() or not (feed / '.git').exists():
+        continue
+    tracked = subprocess.check_output(['git', 'ls-files', '-z'], cwd=feed).decode().split('\0')
+    paths = [name for name in tracked if name and (
+        name.startswith('applications/luci-app-firewall/') or
+        name.endswith('/smartdns.js') or
+        name in ('net/zerotier/files/etc/init.d/zerotier', 'net/zerotier/files/zerotier.init'))]
+    if paths:
+        subprocess.run(['git', 'restore', '--staged', '--worktree', '--', *paths], cwd=feed, check=True)
+PY
+  ./scripts/feeds update -a
+else
+  echo 'Reusing downloaded feeds; use HG_UPDATE_FEEDS=1 to update upstream feeds.'
+fi
 ./scripts/feeds install -a
+printf '%s\n' "$feeds_signature" > .hg-build-cache/feeds.sha256
 rm -f package/feeds/luci/luci-app-adguardhome
-if [[ -d feeds/luci/.git ]]; then
+if [[ -e feeds/luci/.git ]]; then
   git -C feeds/luci restore --staged --worktree applications/luci-app-firewall
 fi
 cd "$repo"
@@ -145,6 +186,9 @@ CONFIG_PACKAGE_mtwifi-cfg=y
 CONFIG_PACKAGE_luci-app-mtwifi-cfg=y
 CONFIG_PACKAGE_wifi-scripts=y
 CONFIG_PACKAGE_wireless-tools=y
+CONFIG_CCACHE=y
+CONFIG_AUTOREBUILD=y
+# CONFIG_AUTOREMOVE is not set
 EOF
 echo "Generating configuration (log: $work/logs/defconfig.log)"
 make defconfig > "$work/logs/defconfig.log" 2>&1
@@ -204,6 +248,13 @@ if proxied_raw not in github:
     mirrors_path.write_text(json.dumps(mirrors, indent=4) + '\n')
 PY
 fi
+python3 "$repo/scripts/hg-build-cache.py" finish "$work"
+while IFS= read -r clean_target; do
+  [[ -n "$clean_target" ]] || continue
+  echo "Source inputs changed: make $clean_target"
+  make "$clean_target" V=s >> "$work/logs/incremental-clean.log" 2>&1
+done < "$work/.hg-build-cache/clean-targets"
+python3 "$repo/scripts/hg-build-cache.py" commit "$work"
 echo "Downloading sources with $download_jobs parallel jobs (log: $work/logs/download.log)"
 make -j"$download_jobs" download > "$work/logs/download.log" 2>&1
 echo "Compiling with $jobs jobs (log: $work/logs/compile.log)"
