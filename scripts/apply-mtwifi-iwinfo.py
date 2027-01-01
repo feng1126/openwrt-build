@@ -17,14 +17,10 @@ depends = 'DEPENDS:=+libnl-tiny +libuci +libubus +libiwinfo-data'
 if text.count(depends) != 1:
     raise SystemExit("iwinfo library dependencies changed")
 text = text.replace(depends, depends + ' +liblua')
-empty_cli = 'ifdef CONFIG_WIFI_SCRIPTS_UCODE\n  define Package/iwinfo/install\n\t:\n  endef\nelse\n'
-if text.count(empty_cli) != 1:
-    raise SystemExit("iwinfo CLI install condition changed")
-text = text.replace(empty_cli, '')
-cli_tail = '  endef\nendif\n\n$(eval $(call BuildPackage,libiwinfo))'
-if text.count(cli_tail) != 1:
-    raise SystemExit("iwinfo CLI install ending changed")
-text = text.replace(cli_tail, '  endef\n\n$(eval $(call BuildPackage,libiwinfo))')
+# Keep OpenWrt's CONFIG_WIFI_SCRIPTS_UCODE split: wifi-scripts owns the
+# iwinfo CLI in that mode, while this package still supplies libiwinfo.
+if 'ifdef CONFIG_WIFI_SCRIPTS_UCODE\n  define Package/iwinfo/install' not in text:
+    raise SystemExit("iwinfo CLI ownership condition changed")
 anchor = 'define Build/InstallDev\n'
 if text.count(anchor) != 1:
     raise SystemExit("iwinfo Build/InstallDev anchor changed")

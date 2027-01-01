@@ -14,6 +14,14 @@ import tempfile
 
 repo = Path(__file__).resolve().parents[1]
 package = repo / 'local_packages/mtkwifi/mtwifi-an7581'
+required = {
+    '004-mtwifi-use-complete-wext-definitions.patch',
+    '005-mtwifi-dbdc-5g-first-2g-channel.patch',
+    '006-mtwifi-bound-text-mac-table-ioctl.patch',
+    '007-mtwifi-expose-channel-list.patch',
+    '008-mtwifi-dbdc-rx-management.patch',
+}
+assert required <= {p.name for p in (package / 'patches').glob('*.patch')}, 'missing original trial fixes'
 archive = Path(sys.argv[1])
 expected = re.search(r'^PKG_HASH:=(\w+)$', (package / 'Makefile').read_text(), re.M)[1]
 assert hashlib.sha256(archive.read_bytes()).hexdigest() == expected, 'source hash mismatch'
@@ -153,6 +161,12 @@ with tempfile.TemporaryDirectory() as directory:
         subprocess.run(['patch', '--batch', '--fuzz=0', '-p1', '-i', str(patch)],
                        cwd=root, check=True)
     patched = fragments(*((root / name).read_text() for name in paths))
+    profile = (root / 'mt_wifi/embedded/common/cmm_profile.c').read_text()
+    assert '(i == 1) && WMODE_CAP_2G(wdev->PhyMode)' in profile, '5 GHz-first 2G channel regression'
+    ap_cfg = (root / 'mt_wifi/embedded/ap/ap_cfg.c').read_text()
+    iwinfo_header = (repo / 'patches/mtwifi-iwinfo/src/mtwifi.h').read_text()
+    channel_oid = int(re.search(r'^#define OID_GET_CHANNEL_LIST\s+(0x[0-9A-Fa-f]+)', iwinfo_header, re.M)[1], 16)
+    assert channel_oid == 0x09D0 and 'case 0x09D0:' in ap_cfg, 'driver/iwinfo channel-list ABI mismatch'
     for name, (selection, channel, fn) in [('baseline', baseline), ('patched', patched)]:
         source = root / (name + '.c')
         binary = root / name

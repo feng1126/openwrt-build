@@ -64,7 +64,7 @@ python3 scripts/apply-hg5585f-cu.py "$work"
 cp patches/hg5585f-cu/kernel-patches/142-net-wireless-expose-wext-for-mtwifi.patch "$work/target/linux/airoha/patches-6.18/"
 python3 scripts/apply-mtwifi-iwinfo.py "$work"
 python3 scripts/fix-uhttpd-ucode-status.py "$work"
-sed -i 's/kmod-mt7915e kmod-mt7916-firmware wpad-openssl/kmod-mtwifi-an7581 wifi-dats mtwifi-cfg luci-app-mtwifi-cfg wireless-tools iwinfo/' "$work/target/linux/airoha/image/an7581.mk"
+sed -i 's/kmod-mt7915e kmod-mt7916-firmware wpad-openssl/kmod-mtwifi-an7581 wifi-dats mtwifi-cfg luci-app-mtwifi-cfg wireless-tools wifi-scripts iwinfo/' "$work/target/linux/airoha/image/an7581.mk"
 cat configs/hg5585f-cu-mtwifi.kernel.config >> "$work/target/linux/airoha/an7581/config-6.18"
 mkdir -p "$work/package/custom"
 for pkg in default-settings autosamba automount; do
@@ -106,6 +106,7 @@ CONFIG_PACKAGE_wifi-dats=y
 CONFIG_PACKAGE_mtwifi-cfg=y
 CONFIG_PACKAGE_luci-app-mtwifi-cfg=y
 CONFIG_PACKAGE_wireless-tools=y
+CONFIG_PACKAGE_wifi-scripts=y
 EOF
 echo "Generating configuration (log: $work/logs/defconfig.log)"
 make defconfig > "$work/logs/defconfig.log" 2>&1

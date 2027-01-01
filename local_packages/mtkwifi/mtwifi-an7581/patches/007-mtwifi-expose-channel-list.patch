@@ -1,0 +1,49 @@
+--- a/mt_wifi/embedded/ap/ap_cfg.c
++++ b/mt_wifi/embedded/ap/ap_cfg.c
+@@ -11865,6 +11865,46 @@
+ 			Status = ZeroWaitDfsQueryCmdHandler(pAd, wrq);
+ 			break;
+ #endif
++	/* Small channel-list query for iwinfo.  The WAPP OID_GET_CHAN_LIST
++	 * handler below is compiled only when band steering or MAP is enabled. */
++	case 0x09D0: {
++		struct {
++			struct { UINT8 channel; UINT8 channel_idx; } channels[59];
++			UINT8 count;
++		} channel_list = { 0 };
++		CHANNEL_CTRL *ctrl;
++		UINT8 band;
++		int i;
++
++		if (!wdev || wdev->wdev_type != WDEV_TYPE_AP) {
++			Status = -EOPNOTSUPP;
++			break;
++		}
++		if (wrq->u.data.length < sizeof(channel_list)) {
++			Status = -EINVAL;
++			break;
++		}
++		band = HcGetBandByWdev(wdev);
++		ctrl = hc_get_channel_ctrl(pAd->hdev_ctrl, band);
++		if (!ctrl || !ctrl->ChListNum) {
++			MTWF_DBG(pAd, DBG_CAT_CFG, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
++				"iwinfo channel list: band=%u unavailable\n", band);
++			Status = -ENODATA;
++			break;
++		}
++		channel_list.count = ctrl->ChListNum < 59 ? ctrl->ChListNum : 59;
++		for (i = 0; i < channel_list.count; i++) {
++			channel_list.channels[i].channel = ctrl->ChList[i].Channel;
++			channel_list.channels[i].channel_idx = i;
++		}
++		wrq->u.data.length = sizeof(channel_list);
++		Status = copy_to_user(wrq->u.data.pointer, &channel_list,
++					  sizeof(channel_list)) ? -EFAULT : NDIS_STATUS_SUCCESS;
++		MTWF_DBG(pAd, DBG_CAT_CFG, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
++			"iwinfo channel list: band=%u count=%u status=%d\n",
++			band, channel_list.count, Status);
++		break;
++	}
+ 	case OID_QUERY_FEATURE_SUP_LIST:
+ 		if (wrq->u.data.length >= sizeof(pAd->wifi_cap_list))
+ 			Status = copy_to_user(wrq->u.data.pointer, &pAd->wifi_cap_list, wrq->u.data.length);

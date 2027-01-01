@@ -123,7 +123,7 @@ jobs:
           cp patches/hg5585f-cu/kernel-patches/142-net-wireless-expose-wext-for-mtwifi.patch openwrt/target/linux/airoha/patches-6.18/
           cat configs/hg5585f-cu-mtwifi.kernel.config >> openwrt/target/linux/airoha/an7581/config-6.18
           python3 scripts/apply-mtwifi-iwinfo.py openwrt
-          sed -i 's/kmod-mt7915e kmod-mt7916-firmware wpad-openssl/kmod-mtwifi-an7581 wifi-dats mtwifi-cfg luci-app-mtwifi-cfg wireless-tools iwinfo/' openwrt/target/linux/airoha/image/an7581.mk
+          sed -i 's/kmod-mt7915e kmod-mt7916-firmware wpad-openssl/kmod-mtwifi-an7581 wifi-dats mtwifi-cfg luci-app-mtwifi-cfg wireless-tools wifi-scripts iwinfo/' openwrt/target/linux/airoha/image/an7581.mk
           cp patches/pon/sources.json build-logs/pon-sources.json
 
       - name: Install uhttpd ucode compatibility patch
@@ -219,6 +219,7 @@ jobs:
           CONFIG_PACKAGE_mtwifi-cfg=y
           CONFIG_PACKAGE_luci-app-mtwifi-cfg=y
           CONFIG_PACKAGE_wireless-tools=y
+          CONFIG_PACKAGE_wifi-scripts=y
           EOF
           cp .config ../build-logs/config.seed
           set -o pipefail
@@ -242,6 +243,7 @@ jobs:
             CONFIG_PACKAGE_mtwifi-cfg \
             CONFIG_PACKAGE_luci-app-mtwifi-cfg \
             CONFIG_PACKAGE_wireless-tools \
+            CONFIG_PACKAGE_wifi-scripts \
             CONFIG_PACKAGE_airoha-ponctl \
             CONFIG_PACKAGE_airoha-pond \
             CONFIG_PACKAGE_airoha-pon-debug \

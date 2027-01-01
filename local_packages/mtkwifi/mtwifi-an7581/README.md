@@ -1,6 +1,13 @@
 # HG5585F CU management-frame RX fix
 
-Patch `004-mtwifi-dbdc-rx-management.patch` addresses the dual-band interface
+The package retains the original trial branch's complete WEXT definitions,
+5 GHz-first fixed-channel initialization, bounded MAC-table response, channel
+list query, device-specific factory calibration, and netifd interface mapping.
+The iwinfo channel-list OID is `0x09D0` on both sides. `wifi-scripts` provides
+netifd wireless orchestration and its ucode CLI; libiwinfo remains the vendor
+backend used by RPC. The RX fix follows these as patch 008.
+
+Patch `008-mtwifi-dbdc-rx-management.patch` addresses the dual-band interface
 mismatch observed during local CMCC RAX3000M ↔ HG5585F CU throughput tests.
 
 The package enables `CONFIG_DEFAULT_5G_PROFILE=y`. This changes the MBSSID

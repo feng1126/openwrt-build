@@ -14,4 +14,12 @@ dd if="/dev/$volume" of="$calfile" bs=4096 skip=1 count=1 2>/dev/null || exit 1
 [ "$(hexdump -v -n 2 -e '1/1 "%02x"' "$calfile")" = 1679 ] || exit 1
 mv "$calfile" /lib/firmware/MT7916_EEPROM.bin
 trap - EXIT
+# The vendor driver first requests firmware named "factory". Supply the
+# complete, device-specific UBI volume as well as the extracted EEPROM.
+factoryfile=$(mktemp /lib/firmware/.mt7916-factory.XXXXXX) || exit 1
+trap 'rm -f "$factoryfile"' EXIT
+dd if="/dev/$volume" of="$factoryfile" bs=4096 count=256 2>/dev/null || exit 1
+[ "$(wc -c < "$factoryfile")" -eq 1048576 ] || exit 1
+mv "$factoryfile" /lib/firmware/factory
+trap - EXIT
 exit 0

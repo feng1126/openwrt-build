@@ -75,7 +75,7 @@ struct channel_list_basic {
 #define OID_802_11_BW						0x1903
 #define OID_GET_CHAN_LIST					0x0998
 #define OID_GET_WIRELESS_BAND				0x09B4
-#define OID_GET_CHANNEL_LIST					0x09C0
+#define OID_GET_CHANNEL_LIST					0x09D0
 #define OID_802_11_SECURITY_TYPE                0x093e
 #define RT_OID_802_11_PHY_MODE				0x050C
 #define GET_MAC_TABLE_STRUCT_FLAG_RAW_SSID	0x1
