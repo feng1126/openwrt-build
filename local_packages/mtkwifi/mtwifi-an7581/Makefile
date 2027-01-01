@@ -3,7 +3,7 @@ include $(INCLUDE_DIR)/kernel.mk
 
 PKG_NAME:=mtwifi-an7581
 PKG_VERSION:=7.6.7.3
-PKG_RELEASE:=2
+PKG_RELEASE:=3
 PKG_SOURCE:=mt79xx_20250408-705eb4.tar.xz
 PKG_SOURCE_URL:=https://raw.githubusercontent.com/hanwckf/immortalwrt-mt798x/refs/heads/openwrt-21.02/dl
 PKG_HASH:=b029d7b43c498193092dc6a3c857361c8835ce34bb306561c550ac0539784a78
@@ -23,6 +23,8 @@ define KernelPackage/mtwifi-an7581/description
   MediaTek proprietary closed-source mt_wifi driver for MT7916 on Airoha AN7581 (FiberHome HG5585F CU).
 endef
 
+# MAP/BS enables WAPP handlers. INTERWORKING and WNM_SUPPORT supply their
+# GAS/WNM types and gas.o/wnm.o; MAP_R2 alone does not provide these dependencies.
 MTWIFI_MAKE_OPTS = \
 	-C "$(LINUX_DIR)" \
 	$(KERNEL_MAKE_FLAGS) \
@@ -47,6 +49,9 @@ MTWIFI_MAKE_OPTS = \
 	CONFIG_MULTI_PROFILE_SUPPORT=y \
 	CONFIG_BS_SUPPORT=y \
 	CONFIG_MAP_SUPPORT=y \
+	CONFIG_MAP_R2_VER_SUPPORT=y \
+	CONFIG_INTERWORKING=y \
+	CONFIG_WNM_SUPPORT=y \
 	CONFIG_DEFAULT_5G_PROFILE=y \
 	CONFIG_CFG_SUPPORT_FALCON_MURU=y \
 	CONFIG_CFG_SUPPORT_FALCON_TXCMD_DBG=y \

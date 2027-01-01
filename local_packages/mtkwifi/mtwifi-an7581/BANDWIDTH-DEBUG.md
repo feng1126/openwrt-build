@@ -1,6 +1,6 @@
 # HG5585 / X200 Pro 关联带宽诊断
 
-基于 `hg5585f-cu-mtwifi-trial` 的 `63badbc` 增加补丁 008，不包含 rebase 分支的管理帧接收修复。包 release 从 1 升至 2。原补丁 006 同步修正上下文，保留原有行为。
+基于 `hg5585f-cu-mtwifi-trial` 的 `63badbc` 增加补丁 008，不包含 rebase 分支的管理帧接收修复。日志提交将包 release 从 1 升至 2；后续 MAP R2/WAPP 依赖修复升至 3，见 [MAP-R2-BUILD.md](MAP-R2-BUILD.md)。原补丁 006 同步修正上下文，保留原有行为。
 
 只增加日志，不改变能力位、带宽计算或关联结果。新手机侧日志只匹配当前 X200 Pro 地址 `6a:80:c8:4d:6e:0b`；手机随机 MAC 改变时需要同步修改补丁中的 `target`。
 
