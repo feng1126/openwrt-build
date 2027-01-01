@@ -654,7 +654,7 @@ static int mtk_get_scanlist(const char *dev, char *buf, int *len)
 static int mtk_get_freqlist(const char *dev, char *buf, int *len)
 {
 	struct iwreq wrq;
-	struct mtk_wapp_channel_info ch_list = {};
+	struct channel_list_basic ch_list = {};
 	struct iwinfo_freqlist_entry entry;
 	char ifname[IFNAMSIZ];
 	int i, bl;
@@ -672,18 +672,18 @@ static int mtk_get_freqlist(const char *dev, char *buf, int *len)
 
 	wrq.u.data.length = sizeof(ch_list);
 	wrq.u.data.pointer = &ch_list;
-	wrq.u.data.flags = OID_GET_CHAN_LIST;
+	wrq.u.data.flags = OID_GET_CHANNEL_LIST;
 
 	if (mtk_ioctl(ifname, RT_PRIV_IOCTL, &wrq) >= 0)
 	{
-		if (ch_list.ch_list_num > sizeof(ch_list.ch_list) / sizeof(ch_list.ch_list[0]) ||
-		    ch_list.ch_list_num > *len / sizeof(struct iwinfo_freqlist_entry))
+		if (ch_list.ChListNum > sizeof(ch_list.ChList) / sizeof(ch_list.ChList[0]) ||
+		    ch_list.ChListNum > *len / sizeof(struct iwinfo_freqlist_entry))
 			return -1;
 		bl = 0;
-		for (i = 0; i < ch_list.ch_list_num; i++)
+		for (i = 0; i < ch_list.ChListNum; i++)
 		{
-			entry.channel = ch_list.ch_list[i].channel;
-			entry.mhz = mtk_channel2freq(ch_list.ch_list[i].channel, band);
+			entry.channel = ch_list.ChList[i].channel;
+			entry.mhz = mtk_channel2freq(ch_list.ChList[i].channel, band);
 			entry.restricted = 0;
 
 			//printf("channel=%d, mhz=%d\n", entry.channel, entry.mhz);
