@@ -1,4 +1,5 @@
 #include <inttypes.h>
+#include <stddef.h>
 #include "iwinfo.h"
 #include "iwinfo_wext.h"
 #include "mtwifi.h"
@@ -292,7 +293,7 @@ static int mtk_get_frequency(const char *dev, int *buf)
 
 static int mtk_get_txpower(const char *dev, int *buf)
 {
-	struct iwreq wrq;
+	struct iwreq wrq = {};
 	char ifname[IFNAMSIZ];
 
 	if (mtk_dev2phy(dev, ifname, sizeof(ifname)) < 0)
@@ -390,7 +391,7 @@ static void mtk_parse_rateinfo(RT_802_11_MAC_ENTRY *pe,
 	unsigned int nss_r = 0;
 
 	TxRate.word = pe->TxRate.word;
-	RxRate.word = pe->LastRxRate.word;
+	RxRate.word = pe->LastRxRate;
 
 	mcs = TxRate.field.MCS;
 	mcs_r = RxRate.field.MCS;
@@ -424,32 +425,64 @@ static void mtk_parse_rateinfo(RT_802_11_MAC_ENTRY *pe,
 	rx_rate->mcs = mcs_r;
 
 	fill_rate_info(TxRate, tx_rate, mcs, nss);
-	fill_rate_info(RxRate, rx_rate, mcs_r, nss_r);
+	/* A zero last-RX word means the driver has no RX rate sample. */
+	if (RxRate.word)
+		fill_rate_info(RxRate, rx_rate, mcs_r, nss_r);
+}
+
+static int mtk_get_rx_rate(const char *ifname, const uint8_t *mac,
+	struct iwinfo_rate_entry *rate)
+{
+	struct iwreq wrq = {};
+	struct mtk_sta_rates rates = {};
+
+	/* Firmware offload bypasses the host LastRxRate cache. TR-181 queries
+	 * the actual station's firmware rate instead; never use radio-wide
+	 * "last RX" statistics for a per-client value. This API has no RX
+	 * bandwidth/MCS/GI metadata, so leave those fields unavailable. */
+	memcpy(rates.mac, mac, sizeof(rates.mac));
+	wrq.u.data.pointer = &rates;
+	wrq.u.data.length = sizeof(rates);
+	wrq.u.data.flags = OID_802_11_STA_RATES;
+	if (mtk_ioctl(ifname, RT_PRIV_IOCTL, &wrq) < 0 ||
+	    wrq.u.data.length != sizeof(rates) || !rates.valid ||
+	    memcmp(rates.mac, mac, sizeof(rates.mac)) ||
+	    !rates.rx_rate || rates.rx_rate > UINT32_MAX / 1000)
+		return -1;
+
+	rate->rate = rates.rx_rate * 1000;
+	return 0;
 }
 
 static int mtk_get_assoclist(const char *dev, char *buf, int *len)
 {
 	struct iwreq wrq = {};
 	RT_802_11_MAC_TABLE *table;
-	int i;
+	int i, chain;
 	char ifname[IFNAMSIZ];
 
+	/* iwinfo list lengths are output-only; callers may pass zero or an
+	 * uninitialized value. Their buffers have IWINFO_BUFSIZE bytes. */
+	*len = 0;
 	if (mtk_dev2phy(dev, ifname, sizeof(ifname)) < 0)
 		return -1;
 
-	table = calloc(1, sizeof(RT_802_11_MAC_TABLE));
+	/* Leave room for vendor builds with a larger station table as well. */
+	table = calloc(1, UINT16_MAX);
 	if (!table)
 		return -1;
 
 	wrq.u.data.pointer = (caddr_t)table;
-	wrq.u.data.length  = sizeof(RT_802_11_MAC_TABLE);
+	wrq.u.data.length  = UINT16_MAX;
 
 	if (mtk_ioctl(ifname, RTPRIV_IOCTL_GET_MAC_TABLE_STRUCT, &wrq) < 0) {
 		free(table);
 		return -1;
 	}
-	if (table->Num > sizeof(table->Entry) / sizeof(table->Entry[0]) ||
-	    table->Num > *len / sizeof(struct iwinfo_assoclist_entry)) {
+	if (wrq.u.data.length < offsetof(RT_802_11_MAC_TABLE, Entry) ||
+	    table->Num > sizeof(table->Entry) / sizeof(table->Entry[0]) ||
+	    table->Num > (wrq.u.data.length - offsetof(RT_802_11_MAC_TABLE, Entry)) /
+	                 sizeof(table->Entry[0])) {
 		free(table);
 		return -1;
 	}
@@ -460,11 +493,23 @@ static int mtk_get_assoclist(const char *dev, char *buf, int *len)
 		RT_802_11_MAC_ENTRY *pe = &(table->Entry[i]);
 		struct iwinfo_assoclist_entry *e = (struct iwinfo_assoclist_entry *)buf + i;
 
+		const signed char rssi[] = { pe->AvgRssi0, pe->AvgRssi1,
+		                             pe->AvgRssi2, pe->AvgRssi3 };
+
+		if (*len + sizeof(*e) > IWINFO_BUFSIZE)
+			break;
+		memset(e, 0, sizeof(*e));
 		memcpy(e->mac, pe->Addr, 6);
-		e->signal = pe->AvgRssi0;
-		e->signal_avg = pe->AvgRssi0;
+		/* Report the strongest valid receive chain; zero is unavailable. */
+		for (chain = 0; chain < ARRAY_SIZE(rssi); chain++)
+			if (rssi[chain] < 0 && rssi[chain] > -127 &&
+			    (!e->signal || rssi[chain] > e->signal))
+				e->signal = rssi[chain];
+		e->signal_avg = e->signal;
 		e->connected_time = pe->ConnectedTime;
 		mtk_parse_rateinfo(pe, &e->rx_rate, &e->tx_rate);
+		if (!e->rx_rate.rate)
+			mtk_get_rx_rate(ifname, e->mac, &e->rx_rate);
 
 		*len += sizeof(struct iwinfo_assoclist_entry);
 	}
@@ -653,13 +698,14 @@ static int mtk_get_scanlist(const char *dev, char *buf, int *len)
 
 static int mtk_get_freqlist(const char *dev, char *buf, int *len)
 {
-	struct iwreq wrq;
+	struct iwreq wrq = {};
 	struct channel_list_basic ch_list = {};
-	struct iwinfo_freqlist_entry entry;
+	struct iwinfo_freqlist_entry entry = {};
 	char ifname[IFNAMSIZ];
 	int i, bl;
 	int band;
 
+	*len = 0;
 	if (mtk_dev2phy(dev, ifname, sizeof(ifname)) < 0)
 		return -1;
 
@@ -676,9 +722,12 @@ static int mtk_get_freqlist(const char *dev, char *buf, int *len)
 
 	if (mtk_ioctl(ifname, RT_PRIV_IOCTL, &wrq) >= 0)
 	{
-		if (ch_list.ChListNum > sizeof(ch_list.ChList) / sizeof(ch_list.ChList[0]) ||
-		    ch_list.ChListNum > *len / sizeof(struct iwinfo_freqlist_entry))
+		if (wrq.u.data.length != sizeof(ch_list) ||
+		    ch_list.ChListNum > ARRAY_SIZE(ch_list.ChList) ||
+		    ch_list.ChListNum > IWINFO_BUFSIZE / sizeof(entry))
 			return -1;
+		entry.band = band == MTK_CH_BAND_24G ? IWINFO_BAND_24 :
+		             band == MTK_CH_BAND_5G ? IWINFO_BAND_5 : IWINFO_BAND_6;
 		bl = 0;
 		for (i = 0; i < ch_list.ChListNum; i++)
 		{
@@ -1029,11 +1078,15 @@ mtk_get_hardware_entry(const char *dev)
 static int mtk_get_hardware_name(const char *dev, char *buf)
 {
 	const struct iwinfo_hardware_entry *hw;
+	struct iwinfo_hardware_id id;
 
-	if (!(hw = mtk_get_hardware_entry(dev)))
-		sprintf(buf, "%s", "MediaTek");
-	else
+	if ((hw = mtk_get_hardware_entry(dev)))
 		sprintf(buf, "%s %s", hw->vendor_name, hw->device_name);
+	else if (!mtk_get_hardware_id(dev, (char *)&id) &&
+	         id.vendor_id == 0x14c3 && id.device_id == 0x7916)
+		sprintf(buf, "%s", "MediaTek MT7916");
+	else
+		sprintf(buf, "%s", "MediaTek");
 
 	return 0;
 }

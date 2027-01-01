@@ -17,13 +17,13 @@ typedef union _HTTRANSMIT_SETTING_FIX {
 		unsigned short MCS:6;
 		unsigned short ldpc:1;
 		unsigned short BW:2;
-		unsigned short ShortGI:2;
+		unsigned short ShortGI:1;
 		unsigned short STBC:1;
 		unsigned short eTxBF:1;
 		unsigned short iTxBF:1;
-		unsigned short MODE:4;
+		unsigned short MODE:3;
 	} field;
-	unsigned int word;
+	unsigned short word;
 } HTTRANSMIT_SETTING, *PHTTRANSMIT_SETTING;
 
 typedef struct _RT_802_11_MAC_ENTRY_FIX {
@@ -38,12 +38,25 @@ typedef struct _RT_802_11_MAC_ENTRY_FIX {
 	signed char             AvgRssi3;
 	unsigned int            ConnectedTime;
 	HTTRANSMIT_SETTING      TxRate;
-	HTTRANSMIT_SETTING      LastRxRate;
+	unsigned int            LastRxRate;
 	short                   StreamSnr[3];
 	short                   SoundingRespSnr[3];
-	unsigned int			EncryMode;
-	unsigned int			AuthMode;
 } RT_802_11_MAC_ENTRY;
+
+/* MT7916 RTMPIoctlGetMacTableStaInfo uses 40-byte records, not the
+ * extended station record used by some other MediaTek driver releases. */
+_Static_assert(sizeof(HTTRANSMIT_SETTING) == 2, "MT7916 TX rate ioctl ABI");
+_Static_assert(sizeof(RT_802_11_MAC_ENTRY) == 40, "MT7916 station ioctl ABI");
+
+/* OID_802_11_STA_RATES (TR-181): per-MAC PHY rates in whole Mbit/s. */
+struct mtk_sta_rates {
+	uint8_t mac[6];
+	uint32_t tx_rate, rx_rate;
+	uint32_t rx_rate_rt, tx_rate_rt;
+	uint32_t avg_tx_rate, avg_rx_rate;
+	uint8_t valid;
+};
+_Static_assert(sizeof(struct mtk_sta_rates) == 36, "MT7916 TR181 rate ioctl ABI");
 
 #define MAX_NUMBER_OF_MAC               544
 #define MAX_NUM_OF_CHANNELS				59
@@ -75,6 +88,7 @@ struct channel_list_basic {
 #define OID_802_11_BW						0x1903
 #define OID_GET_CHAN_LIST					0x0998
 #define OID_GET_WIRELESS_BAND				0x09B4
+#define OID_802_11_STA_RATES                     0x1983
 #define OID_GET_CHANNEL_LIST					0x09D0
 #define OID_802_11_SECURITY_TYPE                0x093e
 #define RT_OID_802_11_PHY_MODE				0x050C

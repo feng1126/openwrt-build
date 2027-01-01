@@ -28,7 +28,7 @@ function count_changes(section_id) {
 
 function render_radio_badge(radioDev) {
 	return E('span', { 'class': 'ifacebadge' }, [
-		E('img', { 'src': L.resource('icons/wifi%s.png').format(radioDev.isUp() ? '' : '_disabled') }),
+		E('img', { 'src': L.resource('icons/wifi%s.svg').format(radioDev.isUp() ? '' : '_disabled') }),
 		' ',
 		radioDev.getName()
 	]);
@@ -38,17 +38,17 @@ function render_signal_badge(signalPercent, signalValue, noiseValue, wrap, mode)
 	var icon, title, value;
 
 	if (signalPercent < 0)
-		icon = L.resource('icons/signal-none.png');
+		icon = L.resource('icons/signal-none.svg');
 	else if (signalPercent == 0)
-		icon = L.resource('icons/signal-0.png');
+		icon = L.resource('icons/signal-000-000.svg');
 	else if (signalPercent < 25)
-		icon = L.resource('icons/signal-0-25.png');
+		icon = L.resource('icons/signal-000-025.svg');
 	else if (signalPercent < 50)
-		icon = L.resource('icons/signal-25-50.png');
+		icon = L.resource('icons/signal-025-050.svg');
 	else if (signalPercent < 75)
-		icon = L.resource('icons/signal-50-75.png');
+		icon = L.resource('icons/signal-050-075.svg');
 	else
-		icon = L.resource('icons/signal-75-100.png');
+		icon = L.resource('icons/signal-075-100.svg');
 
 	if (signalValue != null && signalValue != 0) {
 		if (noiseValue != null && noiseValue != 0) {
@@ -210,12 +210,18 @@ function render_modal_status(node, radioNet) {
 }
 
 function format_wifirate(rate) {
-	var s = '%.1f\xa0%s, %d\xa0%s'.format(rate.rate / 1000, _('Mbit/s'), rate.mhz, _('MHz')),
+	if (!rate || !rate.rate)
+		return _('Unknown');
+
+	var s = '%.1f\xa0%s'.format(rate.rate / 1000, _('Mbit/s')),
 	    ht = rate.ht, vht = rate.vht,
 	    mhz = rate.mhz, nss = rate.nss,
 	    mcs = rate.mcs, sgi = rate.short_gi,
 	    he = rate.he, he_gi = rate.he_gi,
 	    he_dcm = rate.he_dcm;
+
+	if (mhz)
+		s += ', %d\xa0%s'.format(mhz, _('MHz'));
 
 	if (ht || vht) {
 		if (vht) s += ', VHT-MCS\xa0%d'.format(mcs);
@@ -724,7 +730,7 @@ return view.extend({
 					'data-ssid': bss.network.getSSID()
 				}, [
 					E('img', {
-						'src': L.resource('icons/wifi%s.png').format(bss.network.isUp() ? '' : '_disabled'),
+						'src': L.resource('icons/wifi%s.svg').format(bss.network.isUp() ? '' : '_disabled'),
 						'title': bss.radio.getI18n()
 					}),
 					E('span', [

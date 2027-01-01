@@ -1,0 +1,40 @@
+--- a/mt_wifi/os/linux/ap_ioctl.c
++++ b/mt_wifi/os/linux/ap_ioctl.c
+@@ -803,16 +803,37 @@
+ 	case SIOCGIWTXPOW:/*get transmit power (dBm) */
+ 	{
+ 		INT32 powerval = 0;
+ 
+ 		wdev = pIoctlConfig->wdev;
++		if (!wdev || wdev->wdev_type != WDEV_TYPE_AP)
++			return -EOPNOTSUPP;
+ 		if (wdev->if_up_down_state == FALSE) {
+ 			MTWF_DBG(pAd, DBG_CAT_CFG, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
+ 			"RT_PRIV_IOCTL interface is down, cmd [%x] return!!!\n", cmd);
+ 			return -ENETDOWN;
+ 		}
++#ifdef MGMT_TXPWR_CTRL
++		{
++			PRTMP_ADAPTER ad = (PRTMP_ADAPTER)pAd;
++			UCHAR band = HcGetBandByWdev(wdev);
++
++			/* Match the MT7981 LuCI reporting fix: firmware management
++			 * frame power plus frontend gain and the per-BSS offset.
++			 * Values are half-dBm; the old fixed MAC register offsets
++			 * return zero on this MT7916 port. The cache is refreshed
++			 * on AP startup and channel changes. */
++			if (band >= DBDC_BAND_NUM)
++				return -EINVAL;
++			if (!ad->ApCfg.MgmtTxPwr[band])
++				return -ENODATA;
++			powerval = ((INT32)ad->ApCfg.MgmtTxPwr[band] +
++				    ad->ApCfg.EpaFeGain[band] + wdev->TxPwrDelta) / 2;
++		}
++#else
+ 		powerval = rtmp_get_macPower(pAd);
++#endif
+ 		MTWF_DBG(pAd, DBG_CAT_CFG, DBG_SUBCAT_ALL, DBG_LVL_INFO, "power = %d\n", powerval);
+ 		wrqin->u.txpower.value = powerval;/* The value of the parameter itself */
+ 		wrqin->u.txpower.disabled = 0;/* Disable the feature */
+ 		wrqin->u.txpower.flags = 0;/* dBm */
+ 		wrqin->u.txpower.fixed = 0;/* Hardware should not use auto select */
