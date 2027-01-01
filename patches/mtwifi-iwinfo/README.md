@@ -27,8 +27,9 @@ RX offload leaves `LastRxRate` unset. A valid, length-checked response is
 converted to iwinfo's kbit/s; unsupported queries or missing stations remain
 unknown without dropping their signal/client row. Its rate-only ABI has no
 RX bandwidth/MCS/GI metadata, which must not be copied from the TX direction.
-Fields unavailable through these ioctls remain zero/unknown; authentication and
-traffic counters here are not measurements of link health.
+Fields unavailable through these legacy ioctls remain zero/unknown. The
+versioned queries below add authentication and traffic counters with a rebuilt
+driver; those counters are not measurements of TCP loss or link health.
 
 Run the regression checks without OpenWrt or a router:
 
@@ -80,3 +81,63 @@ interfaces and an uninitialized cache return errors instead of a bogus zero.
 This needs a rebuilt driver/firmware; replacing the LuCI JS or libiwinfo alone
 cannot apply this kernel-side change. The numeric power depends on this board's
 calibration and must not be copied from the reference router.
+
+
+## Operational fixes and versioned diagnostics (driver release 5)
+
+Patch `010` enables the firmware power-percent command in ordinary builds,
+where it was incorrectly conditional on test-mode support. Band, enable and
+percentage arguments are validated. The LuCI control is explicitly a percentage:
+100% requests no additional attenuation, subject to calibration and regulatory
+limits. Lower percentages use the vendor's existing attenuation steps, not a
+linear dBm conversion. This does not raise EEPROM or country power limits.
+
+Patch `011` moves cross-band MLME diagnostics outside the queue spinlock and
+limits them to one message per five seconds, retaining an event counter. Radio
+PER calculations use 64-bit multiplication/division and handle failure-only
+samples correctly. These are driver packet statistics, not TCP loss figures.
+
+Patch `012` introduces fixed-size, version-checked radio/station queries (OIDs
+0x09d1 and 0x09d2). The shared header is checked against the driver copy. This
+avoids the incompatible optional hotspot security ABI and exposes separate
+pairwise/group cipher bitmaps, center channels, authorization, cached client
+counters and available RX PHY metadata. No credentials are exported. Host/cache
+counters can omit traffic not accounted for by offload and may wrap or reset;
+no destructive firmware counter query is added. Unsupported/older drivers keep
+the legacy association and numeric RX-rate fallback. Newly added radio fields
+remain unavailable until the matching driver is installed.
+
+WEXT bitrates above signed 32-bit bps are decoded as unsigned before conversion,
+so a 2401 Mbit/s link no longer appears negative. RX decoding validates mode,
+MCS, bandwidth, GI and stream counts, including HE GI/DCM and CCK 5.5 Mbit/s.
+
+Patch `013` includes real RSSI in MT7916 scan output and bounds the driver's
+scan-result wait to approximately one second instead of one minute. The backend
+still waits five seconds after starting a scan. Its parser checks headers,
+truncated rows, pagination and output capacity, and handles empty results.
+Older driver output without RSSI fails gracefully. Unsupported channel survey
+returns an error with an empty output rather than exposing a null callback;
+noise and channel utilization are not fabricated.
+
+Regression checks:
+
+```sh
+python3 tests/test-mtwifi-iwinfo-lists.py
+python3 tests/test-mtwifi-iwinfo-diagnostics.py
+python3 tests/test-mtwifi-operational.py /path/to/mt79xx_20250408-705eb4.tar.xz
+python3 tests/test-mtwifi-bw-diagnostics.py /path/to/mt79xx_20250408-705eb4.tar.xz
+```
+
+The parser/ABI and extracted operational code run under ASan/UBSan. All thirteen
+patches apply without fuzz. The patched module also compiled against prepared
+Linux 6.18.71 headers with MAP R2 enabled. That isolated compile uses
+`KBUILD_MODPOST_WARN=1` because the target OpenWrt Module.symvers is unavailable;
+it does not replace a complete target firmware build or on-device validation.
+These fixes do not establish a throughput gain or force a client to advertise
+40 MHz. EasyMesh, 802.11r and real survey/noise reporting remain separate work.
+
+A temporary candidate userspace library was checked on the existing router
+without installing it system-wide or changing radio settings. Both radios
+returned channel and association lists, including RSSI and numeric RX fallback,
+while the older installed kernel did not implement the new OIDs. This checks
+backward compatibility, not the new kernel queries or power behavior on hardware.

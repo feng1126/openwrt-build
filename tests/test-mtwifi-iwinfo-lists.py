@@ -54,6 +54,8 @@ static int mtk_is_ifup(const char *d) { return 1; }
 static int mtk_get_band(const char *d) { return selected_band; }
 static int mtk_channel2freq(int ch, enum MTK_CH_BAND band)
 { return band == MTK_CH_BAND_24G ? 2407 + ch * 5 : 5000 + ch * 5; }
+static int mtk_update_sta_info(const char *d, struct iwinfo_assoclist_entry *e)
+{ return -1; }
 static void mtk_parse_rateinfo(RT_802_11_MAC_ENTRY *p,
  struct iwinfo_rate_entry *rx, struct iwinfo_rate_entry *tx)
 { tx->rate = p->TxRate.word; rx->rate = p->LastRxRate; }
@@ -170,6 +172,7 @@ with tempfile.TemporaryDirectory(prefix='mtwifi-iwinfo-') as directory:
     (tmp / 'iwinfo.h').write_text(HEADER)
     # Use the actual ABI header, with a minimal iwinfo surface for these readers.
     (tmp / 'mtwifi.h').write_text((SRC / 'mtwifi.h').read_text())
+    (tmp / 'mtwifi_hg_abi.h').write_text((SRC / 'mtwifi_hg_abi.h').read_text())
     source = (SRC / 'iwinfo_mtk.c').read_text()
     test = tmp / 'test.c'
     test.write_text(PREAMBLE + '\n' + function(source, 'mtk_get_rx_rate') +

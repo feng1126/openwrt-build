@@ -1,0 +1,133 @@
+--- /dev/null
++++ b/mt_wifi/embedded/include/mtwifi_hg_abi.h
+@@ -0,0 +1,25 @@
++/* Shared native-endian, fixed-width ABI for this HG MT7916 port. */
++#ifndef MTWIFI_HG_ABI_H
++#define MTWIFI_HG_ABI_H
++#define HG_IWINFO_VERSION 1
++#define HG_OID_RADIO_INFO 0x09d1
++#define HG_OID_STA_INFO 0x09d2
++#define HG_STA_COUNTERS 1u
++#define HG_STA_RX_PHY 2u
++#define HG_STA_WME 4u
++struct hg_radio_info {
++	unsigned int version, size;
++	unsigned int auth_mode, pair_cipher, group_cipher;
++	unsigned int channel, center1, center2;
++};
++struct hg_sta_info {
++	unsigned int version, size;
++	unsigned char mac[6], authorized, authenticated;
++	unsigned int rx_bytes_lo, rx_bytes_hi, tx_bytes_lo, tx_bytes_hi;
++	unsigned int rx_packets, tx_packets, tx_retries, tx_failed;
++	unsigned int inactive_ms, rx_phy, flags, reserved;
++};
++_Static_assert(sizeof(unsigned int) == 4, "HG ABI requires 32-bit words");
++_Static_assert(sizeof(struct hg_radio_info) == 32, "HG radio ABI");
++_Static_assert(sizeof(struct hg_sta_info) == 64, "HG station ABI");
++#endif
+--- a/mt_wifi/embedded/ap/ap_cfg.c
++++ b/mt_wifi/embedded/ap/ap_cfg.c
+@@ -25,8 +25,9 @@
+ */
+ 
+ 
+ #include "rt_config.h"
++#include "mtwifi_hg_abi.h"
+ #include <linux/math64.h>
+ 
+ #ifdef RLM_CAL_CACHE_SUPPORT
+ #include "phy/rlm_cal_cache.h"
+@@ -11912,8 +11913,92 @@
+ 			"iwinfo channel list: band=%u count=%u status=%d\n",
+ 			band, channel_list.count, Status);
+ 		break;
+ 	}
++	/* Stable iwinfo queries independent of optional hotspot/hostapd ABIs. */
++	case HG_OID_RADIO_INFO: {
++		struct hg_radio_info info = { 0 };
++
++		if (!wdev || wrq->u.data.length != sizeof(info)) {
++			Status = -EINVAL;
++			break;
++		}
++		if (copy_from_user(&info, wrq->u.data.pointer, sizeof(info))) {
++			Status = -EFAULT;
++			break;
++		}
++		if (info.version != HG_IWINFO_VERSION || info.size != sizeof(info)) {
++			Status = -EINVAL;
++			break;
++		}
++		NdisZeroMemory(&info, sizeof(info));
++		info.version = HG_IWINFO_VERSION;
++		info.size = sizeof(info);
++		info.auth_mode = wdev->SecConfig.AKMMap;
++		info.pair_cipher = wdev->SecConfig.PairwiseCipher;
++		info.group_cipher = wdev->SecConfig.GroupCipher;
++		info.channel = wdev->channel;
++		info.center1 = wlan_operate_get_cen_ch_1(wdev);
++		info.center2 = wlan_operate_get_cen_ch_2(wdev);
++		Status = copy_to_user(wrq->u.data.pointer, &info, sizeof(info)) ?
++			-EFAULT : NDIS_STATUS_SUCCESS;
++		break;
++	}
++	case HG_OID_STA_INFO: {
++		struct hg_sta_info info = { 0 };
++		MAC_TABLE_ENTRY *entry;
++		UINT64 rx_bytes, tx_bytes;
++
++		if (!wdev || wrq->u.data.length != sizeof(info)) {
++			Status = -EINVAL;
++			break;
++		}
++		if (copy_from_user(&info, wrq->u.data.pointer, sizeof(info))) {
++			Status = -EFAULT;
++			break;
++		}
++		if (info.version != HG_IWINFO_VERSION || info.size != sizeof(info)) {
++			Status = -EINVAL;
++			break;
++		}
++		entry = MacTableLookup(pAd, info.mac);
++		if (!entry || !IS_ENTRY_CLIENT(entry) || entry->Sst != SST_ASSOC ||
++		    entry->wdev != wdev) {
++			Status = -ENOENT;
++			break;
++		}
++		NdisZeroMemory(&info, sizeof(info));
++		info.version = HG_IWINFO_VERSION;
++		info.size = sizeof(info);
++		COPY_MAC_ADDR(info.mac, entry->Addr);
++		info.authenticated = TRUE;
++		if (entry->tr_tb_idx < MAX_LEN_OF_TR_TABLE)
++			info.authorized = pAd->tr_ctl.tr_entry[entry->tr_tb_idx].PortSecured ==
++				WPA_802_1X_PORT_SECURED;
++		rx_bytes = entry->RxBytes;
++		tx_bytes = entry->TxBytes;
++		info.rx_bytes_lo = (UINT32)rx_bytes;
++		info.rx_bytes_hi = (UINT32)(rx_bytes >> 32);
++		info.tx_bytes_lo = (UINT32)tx_bytes;
++		info.tx_bytes_hi = (UINT32)(tx_bytes >> 32);
++		info.rx_packets = (UINT32)entry->RxPackets.QuadPart;
++		info.tx_packets = (UINT32)entry->TxPackets.QuadPart;
++		info.tx_retries = (UINT32)entry->TxRetriedPktCount;
++		/* This cache is accumulated by existing per-station firmware events.
++		 * Do not issue a read-clear TX-counter query from LuCI. */
++		info.tx_failed = (UINT32)entry->mpdu_retries.QuadPart;
++		info.inactive_ms = entry->NoDataIdleCount > 4294967 ? 0xffffffffu :
++			(UINT32)entry->NoDataIdleCount * 1000;
++		info.flags = HG_STA_COUNTERS;
++		if (CLIENT_STATUS_TEST_FLAG(entry, fCLIENT_STATUS_WMM_CAPABLE))
++			info.flags |= HG_STA_WME;
++		if (ShowLastRxPhyRate(pAd, HcGetBandByWdev(wdev), entry->wcid,
++			&info.rx_phy) == TRUE && ((info.rx_phy >> 16) & 0xf) <= 11)
++			info.flags |= HG_STA_RX_PHY;
++		Status = copy_to_user(wrq->u.data.pointer, &info, sizeof(info)) ?
++			-EFAULT : NDIS_STATUS_SUCCESS;
++		break;
++	}
+ 	case OID_QUERY_FEATURE_SUP_LIST:
+ 		if (wrq->u.data.length >= sizeof(pAd->wifi_cap_list))
+ 			Status = copy_to_user(wrq->u.data.pointer, &pAd->wifi_cap_list, wrq->u.data.length);
+ 		else

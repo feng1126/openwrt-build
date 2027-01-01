@@ -1,0 +1,118 @@
+--- a/mt_wifi/embedded/common/mlme.c
++++ b/mt_wifi/embedded/common/mlme.c
+@@ -24,8 +24,10 @@
+ 	--------	----------		----------------------------------------------
+ */
+ 
+ #include "rt_config.h"
++#include <linux/ratelimit.h>
++#include <linux/atomic.h>
+ #include <linux/version.h>
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0)
+ #include <linux/stdarg.h>
+ #else
+@@ -6170,8 +6172,22 @@
+ 			return FALSE;
+ 		}
+ 	}
+ #endif /*MLME_MULTI_QUEUE_SUPPORT*/
++	/* Account for cross-band management frames without printing under the
++	 * MLME queue spinlock or flooding the console on a busy dual-band AP. */
++	if (orig_wdev && msg_recv_wdev &&
++	    HcGetBandByWdev(orig_wdev) != HcGetBandByWdev(msg_recv_wdev)) {
++		static DEFINE_RATELIMIT_STATE(hg_band_limit, 5 * HZ, 1);
++		static atomic_t hg_band_events = ATOMIC_INIT(0);
++		unsigned int events = (unsigned int)atomic_inc_return(&hg_band_events);
++
++		if (__ratelimit(&hg_band_limit))
++			pr_warn("HG_MLME cross_band_events=%u orig=%u/%u recv=%u/%u\n",
++				events, HcGetBandByWdev(orig_wdev), orig_wdev->channel,
++				HcGetBandByWdev(msg_recv_wdev), msg_recv_wdev->channel);
++	}
++
+ 	/* OK, we got all the informations, it is time to put things into queue*/
+ 	NdisAcquireSpinLock(&(Queue->Lock));
+ 	Tail = Queue->Tail;
+ 
+@@ -6180,14 +6196,8 @@
+ 	*/
+ 	if (Queue->Entry[Tail].Occupied) {
+ 		NdisReleaseSpinLock(&(Queue->Lock));
+ 		return FALSE;
+-	}
+-	if (HcGetBandByWdev(orig_wdev) != HcGetBandByWdev(msg_recv_wdev)) {
+-		MTWF_DBG(pAd, DBG_CAT_MLME, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
+-			"orig_wdev(band/channel)=(%d/%d),msg_recv_wdev(band/channel)=(%d/%d)\n",
+-			HcGetBandByWdev(orig_wdev), orig_wdev->channel,
+-			HcGetBandByWdev(msg_recv_wdev), msg_recv_wdev->channel);
+ 	}
+ 	Queue->Tail++;
+ 	Queue->Num++;
+ 
+--- a/mt_wifi/embedded/ap/ap_cfg.c
++++ b/mt_wifi/embedded/ap/ap_cfg.c
+@@ -25,8 +25,9 @@
+ */
+ 
+ 
+ #include "rt_config.h"
++#include <linux/math64.h>
+ 
+ #ifdef RLM_CAL_CACHE_SUPPORT
+ #include "phy/rlm_cal_cache.h"
+ #endif /* RLM_CAL_CACHE_SUPPORT */
+@@ -18811,8 +18812,16 @@
+ 	Usage:
+ 	       1.) iwpriv ra0 stat 0	==> Read statistics counter
+     ==========================================================================
+ */
++/* Failed counters are 32-bit; promote before multiplying by 1000. */
++static ULONG hg_per_mille(UINT64 failed, UINT64 successful)
++{
++	UINT64 total = failed + successful;
++
++	return total ? (ULONG)div64_u64(1000ULL * failed, total) : 0;
++}
++
+ VOID RTMPIoctlStatistics(RTMP_ADAPTER *pAd, RTMP_IOCTL_INPUT_STRUCT *wrq)
+ {
+ 	INT Status;
+ 	RTMP_STRING *msg;
+@@ -18935,10 +18944,9 @@
+ 	}
+ #ifdef ENHANCED_STAT_DISPLAY
+ 
+ 	if (IS_HIF_TYPE(pAd, HIF_MT)) {
+-		per = txCount == 0 ? 0 : 1000 * (pAd->WlanCounters[ucBand].FailedCount.u.LowPart) /
+-			  (pAd->WlanCounters[ucBand].FailedCount.u.LowPart + txCount);
++		per = hg_per_mille(pAd->WlanCounters[ucBand].FailedCount.u.LowPart, txCount);
+ 		left_buf_size = msg_len - strlen(msg);
+ 		ret = snprintf(msg + strlen(msg), left_buf_size, "Tx fail count                   = %lu, PER=%ld.%1ld%%\n",
+ 				(ULONG)pAd->WlanCounters[ucBand].FailedCount.u.LowPart,
+ 				per / 10, per % 10);
+@@ -18976,11 +18984,9 @@
+ #endif /* CONFIG_QA */
+ 
+ #if defined(MT7915) || defined(MT7986) || defined(MT7916) || defined(MT7981)
+ 	if (IS_MT7915(pAd) || IS_MT7986(pAd) || IS_MT7916(pAd) || IS_MT7981(pAd)) {
+-		per = rxCount == 0 ? 0 : 1000 *
+-			(pAd->WlanCounters[ucBand].RxFcsErrorCount.u.LowPart) /
+-			(pAd->WlanCounters[ucBand].RxFcsErrorCount.u.LowPart + rxCount);
++		per = hg_per_mille(pAd->WlanCounters[ucBand].RxFcsErrorCount.u.LowPart, rxCount);
+ 
+ 		left_buf_size = msg_len - strlen(msg);
+ 		ret = snprintf(msg + strlen(msg), left_buf_size, "Rx with CRC                     = %lu, PER=%ld.%1ld%%\n",
+ 			(ULONG)pAd->WlanCounters[ucBand].RxFcsErrorCount.u.LowPart, per / 10, per % 10);
+@@ -19000,11 +19006,9 @@
+ 		}
+ 	} else
+ #endif
+ 	{
+-		per = pAd->WlanCounters[ucBand].ReceivedFragmentCount.u.LowPart == 0 ? 0 : 1000 *
+-			(pAd->WlanCounters[ucBand].FCSErrorCount.u.LowPart) /
+-			(pAd->WlanCounters[ucBand].FCSErrorCount.u.LowPart +
++		per = hg_per_mille(pAd->WlanCounters[ucBand].FCSErrorCount.u.LowPart,
+ 			pAd->WlanCounters[ucBand].ReceivedFragmentCount.u.LowPart);
+ 
+ 		snprintf(msg + strlen(msg), msg_len - strlen(msg), "Rx with CRC                     = %lu, PER=%ld.%1ld%%\n",
+ 			(ULONG)pAd->WlanCounters[ucBand].FCSErrorCount.u.LowPart, per / 10, per % 10);

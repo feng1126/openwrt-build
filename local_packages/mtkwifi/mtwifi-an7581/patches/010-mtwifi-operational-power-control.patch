@@ -1,0 +1,32 @@
+--- a/mt_wifi/embedded/common/cmm_info.c
++++ b/mt_wifi/embedded/common/cmm_info.c
+@@ -20970,12 +20970,15 @@
+ 	IN UCHAR ucBandIdx
+ )
+ {
+ 	BOOLEAN  fgStatus = FALSE;
+-#ifdef CONFIG_ATE
++
++	if (!pAd || ucBandIdx >= DBDC_BAND_NUM ||
++	    (fgTxPowerPercentEn != FALSE && fgTxPowerPercentEn != TRUE))
++		return FALSE;
++	/* Normal AP startup and UCI power control also need this command. */
+ 	if (MtCmdTxPowerPercentCtrl(pAd, fgTxPowerPercentEn, ucBandIdx) == RETURN_STATUS_TRUE)
+ 		fgStatus = TRUE;
+-#endif
+ 	return fgStatus;
+ }
+ 
+ INT TxPowerDropCtrl(
+@@ -20985,8 +20988,11 @@
+ )
+ {
+ 	BOOLEAN  fgStatus = FALSE;
+ 	INT8  cPowerDropLevel = 0;
++
++	if (!pAd || ucBandIdx >= DBDC_BAND_NUM || ucPowerDrop > 100)
++		return FALSE;
+ 
+ 	/* config Tx Power Drop value */
+ 	if ((ucPowerDrop > 90) && (ucPowerDrop < 100))
+ 		cPowerDropLevel = 0;

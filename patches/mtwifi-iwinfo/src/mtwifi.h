@@ -2,6 +2,7 @@
 #define __MTWIFI_H
 
 #include "iwinfo.h"
+#include "mtwifi_hg_abi.h"
 
 #define USHORT  unsigned short
 #define UCHAR   unsigned char

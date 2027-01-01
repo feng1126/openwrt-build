@@ -1066,7 +1066,7 @@ return view.extend({
 						o.placeholder = 100;
 					}
 
-					o = ss.taboption('advanced', form.Value, 'txpower', _('Maximum transmit power'));
+					o = ss.taboption('advanced', form.Value, 'txpower', _('Maximum transmit power') + ' (%)', _('100% uses the calibrated power without extra reduction. Lower values request a power reduction; this is not a dBm target.'));
 					o.datatype = 'range(1,100)';
 					o.placeholder = 100;
 				}
