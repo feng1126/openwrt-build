@@ -78,9 +78,21 @@ python3 scripts/fix-uhttpd-ucode-status.py "$work"
 sed -i 's/kmod-mt7915e kmod-mt7916-firmware wpad-openssl/kmod-mtwifi-an7581 wifi-dats mtwifi-cfg luci-app-mtwifi-cfg wifi-scripts wireless-tools iwinfo/' "$work/target/linux/airoha/image/an7581.mk"
 cat configs/hg5585f-cu-mtwifi.kernel.config >> "$work/target/linux/airoha/an7581/config-6.18"
 mkdir -p "$work/package/custom"
+# These package copies are generated from this repository on every build.
+# Replace the whole copy so removed patches and old nested copies cannot survive.
+sync_custom_package() {
+  local package_source="$1"
+  local package_name="${package_source##*/}"
+  local package_target="$work/package/custom/$package_name"
+  if [[ ! -f "$package_source/Makefile" ]]; then
+    echo "Missing custom package: $package_source" >&2
+    return 1
+  fi
+  rm -rf -- "$package_target"
+  cp -a -- "$package_source" "$package_target"
+}
 for pkg in default-settings autosamba automount; do
-  mkdir -p "$work/package/custom/$pkg"
-  cp -a "local_packages/$pkg/Makefile" "local_packages/$pkg/files" "$work/package/custom/$pkg/"
+  sync_custom_package "$repo/local_packages/$pkg"
 done
 # HG uses LAN 192.168.1.0/24 so it cannot overlap a 10.10.10.0/24 WAN.
 sed -i "s/network.lan.ipaddr='10.10.10.10'/network.lan.ipaddr='192.168.1.1'/" "$work/package/custom/default-settings/files/99-default-settings"
@@ -97,12 +109,13 @@ uci set firewall.wan_luci.target='ACCEPT'
 uci commit firewall
 EOF
 for pkg in luci-app-airoha-npu airoha-en7581-mt7916-npu-firmware luci-app-wechatpush wrtbwmon luci-app-socat luci-app-zerotier luci-app-natmapt natmapt npc luci-app-nps luci-app-adguardhome; do
-  cp -a "local_packages/$pkg" "$work/package/custom/$pkg"
+  sync_custom_package "$repo/local_packages/$pkg"
 done
 for pkg in mtwifi-an7581 wifi-dats datconf mtwifi-cfg luci-app-mtwifi-cfg; do
-  cp -a "local_packages/mtkwifi/$pkg" "$work/package/custom/$pkg"
+  sync_custom_package "$repo/local_packages/mtkwifi/$pkg"
+  diff -qr "$repo/local_packages/mtkwifi/$pkg" "$work/package/custom/$pkg"
 done
-cp -a local_packages/openwrt-passwall/luci-app-passwall "$work/package/custom/"
+sync_custom_package "$repo/local_packages/openwrt-passwall/luci-app-passwall"
 cp -a local_packages/openwrt-passwall-packages/. "$work/package/custom/"
 if [[ ! -d "$work/package/custom/luci-theme-argon" ]]; then
   echo 'Missing local luci-theme-argon in openwrt/package/custom/' >&2
