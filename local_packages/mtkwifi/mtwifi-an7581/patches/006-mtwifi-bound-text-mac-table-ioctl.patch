@@ -1,6 +1,6 @@
 --- a/mt_wifi/embedded/common/cmm_info.c
 +++ b/mt_wifi/embedded/common/cmm_info.c
-@@ -7348,9 +7348,8 @@ VOID RTMPIoctlGetMacTable(
+@@ -7356,10 +7356,8 @@
  		}
  	}
  
@@ -8,15 +8,16 @@
 -
 -	if (copy_to_user(wrq->u.data.pointer, pMacTab, wrq->u.data.length))
 -		MTWF_DBG(pAd, DBG_CAT_CFG, DBG_SUBCAT_ALL, DBG_LVL_INFO, "copy_to_user() fail\n");
-+	/* get_mac_table is a text ioctl with a 1024-byte user buffer. The
-+	 * binary table has its own GET_MAC_TABLE_STRUCT ioctl. */
++	/* Text ioctl: the binary table has a separate GET_MAC_TABLE_STRUCT ioctl. */
 +	wrq->u.data.length = 0;
  
  	os_alloc_mem(NULL, (UCHAR **)&msg, TotalLen);
-@@ -7441,4 +7441,19 @@ VOID RTMPIoctlGetMacTable(
+ 	if (msg == NULL) {
+@@ -7450,6 +7448,22 @@
+ 		}
  	}
  
- 	/* for compatible with old API just do the printk to console*/
++	/* Bound the text response to the iwpriv 1024-byte user buffer. */
 +	{
 +		UINT32 available = strlen(msg) + 1;
 +		UINT32 length = min(available, (UINT32)1024);
@@ -32,4 +33,6 @@
 +			wrq->u.data.length = length;
 +		}
 +	}
+ 	/* for compatible with old API just do the printk to console*/
  	MTWF_DBG(pAd, DBG_CAT_CFG, DBG_SUBCAT_ALL, DBG_LVL_INFO, "%s", msg);
+ 	os_free_mem(msg);

@@ -1,0 +1,175 @@
+--- /dev/null
++++ b/mt_wifi/embedded/include/hg_bw_diag.h
+@@ -0,0 +1,52 @@
++/* Temporary, bounded bandwidth diagnostics for the X200 Pro test MAC. */
++#ifndef HG_BW_DIAG_H
++#define HG_BW_DIAG_H
++#include <linux/ratelimit.h>
++
++static inline bool hg_bw_diag_peer(const unsigned char *mac)
++{
++	static const unsigned char target[6] = {0x6a, 0x80, 0xc8, 0x4d, 0x6e, 0x0b};
++	return mac && !memcmp(mac, target, sizeof(target));
++}
++
++/* Association fixed fields: 24-byte header, cap/listen, optional current AP.
++ * Dump only bandwidth-related IEs, never SSIDs or security/credential IEs. */
++static inline void hg_bw_diag_assoc(const unsigned char *frame,
++	unsigned long length, bool reassoc)
++{
++	static DEFINE_RATELIMIT_STATE(limit, 5 * HZ, 2);
++	unsigned long pos = 24 + 4 + (reassoc ? 6 : 0);
++	unsigned int ht = 0, he = 0;
++
++	if (length < pos || !hg_bw_diag_peer(frame + 10) || !__ratelimit(&limit))
++		return;
++	pr_info("HG_BW stage=assoc-wire peer=%pM ap=%pM reassoc=%u len=%lu\n",
++		frame + 10, frame + 4, reassoc, length);
++	while (length - pos >= 2) {
++		unsigned int id = frame[pos], size = frame[pos + 1];
++		const unsigned char *data = frame + pos + 2;
++
++		if (size > length - pos - 2) {
++			pr_info("HG_BW stage=assoc-wire malformed id=%u len=%u remaining=%lu\n",
++				id, size, length - pos - 2);
++			return;
++		}
++		if (id == 45 && size >= 2) {
++			ht++;
++			pr_info("HG_BW stage=assoc-ht-wire len=%u raw=%*ph width40=%u intolerant40=%u\n",
++				size, (int)(size < 26 ? size : 26), data,
++				(data[0] >> 1) & 1, (data[1] >> 6) & 1);
++		}
++		/* Extension 35: 1-byte ext ID, 6-byte HE MAC, 11-byte HE PHY. */
++		if (id == 255 && size >= 18 && data[0] == 35) {
++			he++;
++			pr_info("HG_BW stage=assoc-he-wire len=%u mac=%6ph phy=%11ph width_mask=%02x width40_2g=%u\n",
++				size, data + 1, data + 7,
++				(data[7] >> 1) & 0x7f, (data[7] >> 1) & 1);
++		}
++		pos += size + 2;
++	}
++	pr_info("HG_BW stage=assoc-wire-end ht_ies=%u he_ies=%u trailing=%lu\n",
++		ht, he, length - pos);
++}
++#endif
+--- a/mt_wifi/embedded/fsm/ap_mgmt_assoc.c
++++ b/mt_wifi/embedded/fsm/ap_mgmt_assoc.c
+@@ -26,6 +26,7 @@
+  */
+ 
+ #include "rt_config.h"
++#include "hg_bw_diag.h"
+ 
+ 
+ extern UCHAR	CISCO_OUI[];
+@@ -1717,6 +1718,8 @@
+ 
+ 	NdisZeroMemory(ie_list, sizeof(IE_LISTS));
+ 
++	hg_bw_diag_assoc((const unsigned char *)Elem->Msg, Elem->MsgLen, isReassoc);
++
+ 	if (!PeerAssocReqCmmSanity(pAd, isReassoc, Elem->Msg, Elem->MsgLen, ie_list))
+ 		goto LabelOK;
+ 
+--- a/mt_wifi/embedded/mgmt/mgmt_he.c
++++ b/mt_wifi/embedded/mgmt/mgmt_he.c
+@@ -17,6 +17,7 @@
+ 
+ 
+ #include "rt_config.h"
++#include "hg_bw_diag.h"
+ 
+ 
+ /*
+@@ -335,6 +336,16 @@
+ 	he_phy_cap.phy_capinfo_2 = cpu_to_le32(phy_cap_2);
+ 	he_phy_cap.phy_capinfo_3 = phy_cap_3;
+ 	he_phy_cap.phy_capinfo_4 = phy_cap_4;
++	if (wdev->wdev_type == WDEV_TYPE_AP && WMODE_CAP_AX_2G(wdev->PhyMode)) {
++		static DEFINE_RATELIMIT_STATE(ap_limit, 5 * HZ, 1);
++
++		if (__ratelimit(&ap_limit))
++			pr_info("HG_BW stage=ap-he-build ap=%pM channel=%u ht_cfg=%u ht_op=%u he_op=%u ext_op=%u width_mask=%02x phy=%*ph\n",
++				wdev->if_addr, wdev->channel, wlan_config_get_ht_bw(wdev),
++				wlan_operate_get_ht_bw(wdev), he_bw,
++				wlan_operate_get_ext_cha(wdev), (unsigned int)phy_ch_width,
++				4, &he_phy_cap);
++	}
+ 	NdisMoveMemory(f_buf, (UINT8 *)&he_phy_cap, sizeof(he_phy_cap));
+ 	pos += sizeof(he_phy_cap);
+ 
+@@ -1624,6 +1635,16 @@
+ 	peer->cap.he_bf.bf_cap = 0;
+ 	peer->cap.ch_bw.he_ch_width =
+ 		GET_DOT11AX_CH_WIDTH(phy_cap->phy_capinfo_1);
++	if (hg_bw_diag_peer(peer->Addr)) {
++		static DEFINE_RATELIMIT_STATE(parse_limit, 5 * HZ, 4);
++
++		if (__ratelimit(&parse_limit))
++			pr_info("HG_BW stage=peer-he-parsed peer=%pM phy_word=%08x decoded_phy=%*ph width_mask=%02x width40_2g=%u\n",
++				peer->Addr, (unsigned int)phy_cap->phy_capinfo_1,
++				(int)sizeof(*phy_cap), phy_cap,
++				(unsigned int)peer->cap.ch_bw.he_ch_width,
++				!!(peer->cap.ch_bw.he_ch_width & SUPP_40M_CW_IN_24G_BAND));
++	}
+ 	peer->cap.ch_bw.he_bw20_242tone =
+ 		peer_bw20_242tone(GET_DOT11AX_CH_WIDTH(phy_cap->phy_capinfo_1));
+ 	peer->cap.punc_preamble_rx =
+@@ -2463,8 +2484,28 @@
+ 		PeerMaxBw = peer->cap.ch_bw.he6g_ch_width;
+ 	}
+ 
++	if (hg_bw_diag_peer(peer->Addr)) {
++		static DEFINE_RATELIMIT_STATE(clamp_limit, 5 * HZ, 4);
++
++		if (__ratelimit(&clamp_limit))
++			pr_info("HG_BW stage=he-before-clamp peer=%pM ap=%pM channel=%u peer_width=%02x peer_rf_bw=%u ap_ht_cfg=%u ap_ht_op=%u ap_he_op=%u ap_he_rf=%u old_max_bw=%u\n",
++				peer->Addr, wdev->if_addr, wdev->channel,
++				(unsigned int)peer->cap.ch_bw.he_ch_width, PeerMaxBw,
++				wlan_config_get_ht_bw(wdev), wlan_operate_get_ht_bw(wdev),
++				wlan_operate_get_he_bw(wdev),
++				he_bw_2_rf_bw(wlan_operate_get_he_bw(wdev)),
++				peer->MaxHTPhyMode.field.BW);
++	}
+ 	PeerMaxBw = min(PeerMaxBw, he_bw_2_rf_bw(wlan_operate_get_he_bw(wdev)));
+ 	peer->MaxHTPhyMode.field.BW = min(PeerMaxBw, wlan_operate_get_he_bw(wdev));
++	if (hg_bw_diag_peer(peer->Addr)) {
++		static DEFINE_RATELIMIT_STATE(final_limit, 5 * HZ, 4);
++
++		if (__ratelimit(&final_limit))
++			pr_info("HG_BW stage=he-final peer=%pM clamped_rf_bw=%u final_bw=%u\n",
++				peer->Addr, PeerMaxBw, peer->MaxHTPhyMode.field.BW);
++	}
++
+ 	/* check bw should below or equal the cap */
+ 	peer->cap.ch_bw.he6g_ch_width = peer->MaxHTPhyMode.field.BW;
+ 
+--- a/mt_wifi/embedded/mgmt/mgmt_ht.c
++++ b/mt_wifi/embedded/mgmt/mgmt_ht.c
+@@ -25,6 +25,7 @@
+ 
+ 
+ #include "rt_config.h"
++#include "hg_bw_diag.h"
+ 
+ 
+ INT ht_support_bw_by_channel_boundary(RTMP_ADAPTER *pAd, MAC_TABLE_ENTRY *pEntry, IE_LISTS *peer_ie_list)
+@@ -96,6 +97,17 @@
+ 	}
+ 
+ 	pEntry->MaxHTPhyMode.field.BW = (peer_ht_cap->HtCapInfo.ChannelWidth & wlan_operate_get_ht_bw(wdev));
++	if (hg_bw_diag_peer(pEntry->Addr)) {
++		static DEFINE_RATELIMIT_STATE(ht_limit, 5 * HZ, 4);
++
++		if (__ratelimit(&ht_limit))
++			pr_info("HG_BW stage=peer-ht-parsed peer=%pM channel=%u peer_width40=%u intolerant40=%u ap_ht_cfg=%u ap_ht_op=%u final_bw=%u\n",
++				pEntry->Addr, wdev->channel, peer_ht_cap->HtCapInfo.ChannelWidth,
++				peer_ht_cap->HtCapInfo.Forty_Mhz_Intolerant,
++				wlan_config_get_ht_bw(wdev), wlan_operate_get_ht_bw(wdev),
++				pEntry->MaxHTPhyMode.field.BW);
++	}
++
+ 	if (pEntry->MaxHTPhyMode.field.BW == HT_BW_40) {
+ 		pEntry->MaxHTPhyMode.field.ShortGI =
+ 			((ht_cap->HtCapInfo.ShortGIfor40) & (peer_ht_cap->HtCapInfo.ShortGIfor40));
