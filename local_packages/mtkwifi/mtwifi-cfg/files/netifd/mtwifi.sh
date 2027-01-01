@@ -104,6 +104,12 @@ drv_mtwifi_setup() {
 
 	MTWIFI_AP_IF_PREFIX="$(l1util get $dev ext_ifname)"
 	MTWIFI_APCLI_IF_PREFIX="$(l1util get $dev apcli_ifname)"
+	if [ "$(cat /tmp/sysinfo/board_name 2>/dev/null)" = "fiberhome,hg5585f-cu" ]; then
+		case "$(uci -q get wireless.$dev.band)" in
+			2g) MTWIFI_AP_IF_PREFIX="ra" ;;
+			5g) MTWIFI_AP_IF_PREFIX="rai" ;;
+		esac
+	fi
 
 	AP_IDX=0
 	for_each_interface ap mtwifi_vif_ap_set_data
