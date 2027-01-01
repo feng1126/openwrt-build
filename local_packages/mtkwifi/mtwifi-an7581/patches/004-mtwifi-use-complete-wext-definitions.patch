@@ -1,0 +1,47 @@
+--- a/mt_wifi/include/os/rt_os.h
++++ b/mt_wifi/include/os/rt_os.h
+@@ -43,6 +43,8 @@
+ #define SIOCIWFIRSTPRIV								SIOCDEVPRIVATE
+ #endif
+ #endif /* LINUX */
++
++#else /* use the complete WEXT command definitions on modern kernels */
+ 
+ #ifdef CONFIG_STA_SUPPORT
+ #define RT_PRIV_IOCTL							(SIOCIWFIRSTPRIV + 0x01) /* Sync. with AP for wsc upnp daemon */
+@@ -142,35 +144,6 @@
+ #define RTPRIV_IOCTL_SET_FT_PARAM                                       (SIOCIWFIRSTPRIV + 0x18)
+ #endif
+ 
+-#else /*for kernel version >= kernel 5.6.0*/
+-
+-
+-enum {
+-	RTPRIV_IOCTL_SET = SIOCDEVPRIVATE,
+-	RTPRIV_IOCTL_SHOW,
+-	RTPRIV_IOCTL_PHY_STATE,
+-	RTPRIV_IOCTL_GSITESURVEY,
+-	RTPRIV_IOCTL_GET_MAC_TABLE,
+-	RTPRIV_IOCTL_GET_DRIVER_INFO,
+-	RTPRIV_IOCTL_E2P,
+-	RTPRIV_IOCTL_BBP,
+-	RTPRIV_IOCTL_MAC,
+-	RTPRIV_IOCTL_RF,
+-	RTPRIV_IOCTL_QUERY_BATABLE,
+-	RTPRIV_IOCTL_STATISTICS,
+-	MTPRIV_IOCTL_RD,
+-	RTPRIV_IOCTL_RX_STATISTICS,
+-	RTPRIV_IOCTL_GET_MAC_TABLE_STRUCT,
+-	RT_PRIV_IOCTL_EXT,
+-	RTPRIV_IOCTL_ATE,
+-	RTPRIV_IOCTL_WSC_PROFILE,
+-	RTPRIV_IOCTL_SET_WSCOOB,
+-	RTPRIV_IOCTL_STA_SHOW,
+-	RTPRIV_IOCTL_SUBCMD_SHOW,
+-	RT_PRIV_IOCTL,
+-	RTPRIV_IOCTL_SET_WSC_PROFILE_U32_ITEM,
+-	RTPRIV_IOCTL_SET_WSC_PROFILE_STRING_ITEM,
+-};
+ 
+ #endif
+ 
