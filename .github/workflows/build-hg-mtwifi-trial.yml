@@ -43,6 +43,9 @@ jobs:
           key: hg5585f-cu-dl-${{ runner.os }}-${{ github.run_id }}
           restore-keys: |
             hg5585f-cu-dl-${{ runner.os }}-
+      - name: Verify bundled NPU sources
+        if: inputs.npu_transport
+        run: python3 tests/test-hg-opennpu-source.py
       - name: Build mtwifi firmware
         env:
           HG_NPU_TRANSPORT: ${{ inputs.npu_transport && '1' || '0' }}

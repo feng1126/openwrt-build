@@ -27,7 +27,10 @@ RV32 编译器优先使用 `HG_NPU_CROSS_COMPILE` 或 PATH 中的裸机 RISC-V G
 
 OpenNPU 固定源提交为 `7d2e33b7795106561066906ac3e299ab6791ff1b`，全部源文件
 由 `source-sha256.json` 再校验；只从固定 Git archive 或校验通过的导出构建，
-不使用工作树里的旧对象。固件补丁、C 文件、共享 ABI 都纳入包依赖和输出
+不使用工作树里的旧对象。固定源码以约 250 KiB 的未修改归档随固件包提供，
+OpenWrt 通过 `file://` 复制到 `dl` 缓存并验证 `PKG_HASH`，无需连接 OpenNPU
+源站；归档含 LICENSE 和完整 154 文件，可用 `scripts/package-hg-opennpu-source.py`
+从固定 Git 提交重建。固件补丁、C 文件、共享 ABI 都纳入包依赖和输出
 manifest。驱动和固件使用同一 ABI 头文件，增量构建也会更新这些输入。
 
 输出安装路径：

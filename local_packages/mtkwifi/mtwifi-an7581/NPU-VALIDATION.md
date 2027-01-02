@@ -59,3 +59,19 @@ python3 tests/test-airoha-ppe-wlan-gate.py
 
 OpenWrt Git 仓库需包含 CI 固定提交 `218fac3ebf7d68c9277de724252215edafa3085f`。
 完整固件构建和实机验收仍需以修复后的云端结果为准。
+
+## OpenNPU 源站连接重置
+
+上游 `sirherobrine23.com.br` 的 TLS 连接可能被重置。固件包现随仓库提供固定
+提交的未修改源码归档（255348 字节），用标准 `file://` 源地址复制到 `dl`。
+归档 SHA256 为 `6f5f59fb56b7f334dbd3224277db34607bb8bc9783f2219309e5724f16067bd0`；
+`build.py` 继续检查全部 154 个文件，既不忽略证书也不跟随远端最新版。
+
+已通过真实 OpenWrt `download.pl` 的离线复制、缓存命中及坏缓存拒绝测试；
+归档可从固定 Git 提交重复导出，字节一致。从此归档重编译的两个 RV32 固件
+与之前验证过的产物逐字节一致。CI 在构建前检查归档及逐文件 hash。
+
+```sh
+python3 tests/test-hg-opennpu-source.py
+python3 tests/test-hg-opennpu-source.py --openwrt /path/to/openwrt-with-host-mkhash
+```
