@@ -34,6 +34,25 @@ def running(pid):
 
 with tempfile.TemporaryDirectory(prefix='hg-build-processes-') as directory:
     root = Path(directory)
+    mode = os.environ.get('HG_TEST_PIDFD_MODE', 'native')
+    if mode != 'native':
+        compat = root / 'compat'
+        compat.mkdir()
+        (compat / 'sitecustomize.py').write_text('''import os,signal
+for module,name in [(os,'pidfd_open'),(signal,'pidfd_send_signal')]:
+ if hasattr(module,name): delattr(module,name)
+if os.environ.get('HG_TEST_PIDFD_MODE') == 'no-kernel':
+ import ctypes,errno
+ original = ctypes.CDLL
+ def unavailable(*args):
+  ctypes.set_errno(errno.ENOSYS)
+  return -1
+ def load(*args,**kwargs):
+  library = original(*args,**kwargs)
+  library.syscall = unavailable
+  return library
+ ctypes.CDLL = load
+''')
     (root / 'scripts').mkdir()
     shutil.copy2(repo / 'scripts/hg-build-processes.py', root / 'scripts')
     work = root / 'openwrt'
@@ -55,6 +74,22 @@ time.sleep(60)
 ''')
     env = {**os.environ, 'OPENWRT_DIR': str(work), 'HG_JOBS': '1',
            'HG_TEST_CHILD': str(root / 'child')}
+    if mode != 'native':
+        env['PYTHONPATH'] = str(compat) + os.pathsep + env.get('PYTHONPATH', '')
+    # Model the older fuser parser: the end-of-options marker loses its
+    # filename there. Capture arguments and fail loudly if '--' is passed.
+    bin_dir = root / 'bin'
+    bin_dir.mkdir()
+    fuser = bin_dir / 'fuser'
+    fuser.write_text('''#!/bin/sh
+for arg in "$@"; do
+ [ "$arg" != -- ] || { echo 'No process specification given' >&2; exit 2; }
+done
+printf '%s\\n' "$@" > "$HG_TEST_FUSER_ARGS"
+''')
+    fuser.chmod(0o755)
+    env['PATH'] = str(bin_dir) + os.pathsep + env['PATH']
+    env['HG_TEST_FUSER_ARGS'] = str(root / 'fuser-args')
     processes = []
     child_pids = []
     output = (root / 'output').open('w')
@@ -102,8 +137,11 @@ time.sleep(60)
             stdout=output, stderr=subprocess.STDOUT, start_new_session=True)
         processes.append(external)
         wait_file(root / 'external')
+        owner_before = lock.read_text()
         blocked = launch('exit 0\n')
         assert blocked.wait(timeout=5) == 1 and external.poll() is None
+        assert lock.read_text() == owner_before
+        assert (root / 'fuser-args').read_text().splitlines() == ['-v', str(lock)]
         os.killpg(external.pid, signal.SIGTERM)
         external.wait(timeout=5)
 
@@ -141,4 +179,4 @@ time.sleep(60)
                 os.kill(pid, signal.SIGKILL)
         output.close()
 
-print('PASS: orphan recovery, TERM/KILL grace, stale PID safety, unrelated open FD preserved, unchanged lock inode, failure and TERM exit cleanup')
+print(f'PASS ({mode}): recovery, escalation, stale PID, unrelated FD, fuser compatibility, failure and TERM cleanup')

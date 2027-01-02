@@ -1,4 +1,4 @@
-"""Run the actual build prelude to verify exclusivity and logger FD ownership."""
+"""Run the actual prelude to verify previous-build replacement and logger FDs."""
 from pathlib import Path
 import json
 import os
@@ -26,6 +26,7 @@ with tempfile.TemporaryDirectory(prefix='hg-build-lock-') as directory:
     shutil.copy2(repo / 'scripts/hg-build-processes.py', root / 'scripts')
     script.write_text(prelude + '''
 printf ready > "$HG_TEST_READY"
+if [[ ${HG_TEST_MODE:-hold} == once ]]; then exit 0; fi
 if [[ ${HG_TEST_MODE:-hold} == logger ]]; then
   sleep 30 9>&- &
   printf '%s' "$!" > "$HG_TEST_SLEEPER"
@@ -52,26 +53,51 @@ sleep 30
             wait_file(root / 'ready')
             owner = lock.read_text()
             assert json.loads(owner)['pid'] == first.pid
-            second = subprocess.run(['bash', str(script)], env=env,
-                                    cwd=root, capture_output=True, text=True, timeout=5)
-            assert second.returncode == 1
-            assert 'Another HG build' in second.stderr and 'Recorded owner:' in second.stderr
-            assert lock.read_text() == owner  # A failed acquisition cannot erase metadata.
             probe = subprocess.run(['flock', '-n', str(lock), 'true'])
             assert probe.returncode != 0
-            # Also preserve a live controller from the previous plain-text
-            # metadata format; its actual script/ancestry must be inspected.
-            lock.write_text(f'pid={first.pid} host=test started=legacy\n')
-            legacy = subprocess.run(['bash', str(script)], env=env, cwd=root,
-                                    capture_output=True, text=True, timeout=5)
-            assert legacy.returncode == 1 and first.poll() is None
-            assert 'still running' in legacy.stderr
-        finally:
-            os.killpg(first.pid, signal.SIGTERM)
+            second = subprocess.run(['bash', str(script)],
+                                    env={**env, 'HG_TEST_MODE': 'once'},
+                                    cwd=root, capture_output=True, text=True, timeout=10)
+            assert second.returncode == 0, second
+            assert 'Cleaning HG previous build:' in second.stdout
             first.wait(timeout=5)
+        finally:
+            try:
+                os.killpg(first.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            if first.poll() is None:
+                first.wait(timeout=5)
+        # Legacy metadata and relative script arguments remain identifiable
+        # after the old controller changes cwd away from its script directory.
+        (root / 'ready').unlink()
+        script.write_text(prelude + '\ncd "$work"\nprintf ready > "$HG_TEST_READY"\nsleep 30\n')
+        legacy = subprocess.Popen(['bash', './build.sh'], cwd=root, env=env,
+                                  stdout=output, stderr=subprocess.STDOUT,
+                                  start_new_session=True)
+        try:
+            wait_file(root / 'ready')
+            lock.write_text(f'pid={legacy.pid} host=test started=legacy\n')
+            script.write_text(prelude + '\nexit 0\n')
+            replaced = subprocess.run(['bash', str(script)], cwd=root,
+                                      env=env, capture_output=True, text=True, timeout=10)
+            assert replaced.returncode == 0, replaced
+            legacy.wait(timeout=5)
+        finally:
+            try:
+                os.killpg(legacy.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            if legacy.poll() is None:
+                legacy.wait(timeout=5)
         # Preserve the lock file: an idle lock is reusable without unlinking it.
         subprocess.run(['flock', '-n', str(lock), 'true'], check=True)
         (root / 'ready').unlink()
+        script.write_text(prelude + '''
+sleep 30 9>&- &
+printf '%s' "$!" > "$HG_TEST_SLEEPER"
+exit 0
+''')
         logger = subprocess.Popen(['bash', str(script)], env={**env, 'HG_TEST_MODE': 'logger'}, cwd=root,
                                   stdout=output, stderr=subprocess.STDOUT,
                                   start_new_session=True)
@@ -88,4 +114,4 @@ sleep 30
             if logger.poll() is None:
                 logger.wait(timeout=5)
 
-print('PASS: live builds excluded, owner record preserved, idle locks reused, tee cannot retain the build lock')
+print('PASS: live and legacy previous builds replaced, changed cwd handled, idle lock reused, tee cannot retain the lock')

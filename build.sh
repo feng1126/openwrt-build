@@ -38,15 +38,15 @@ build_lock="$work/.hg-build-cache/build.lock"
 exec 9>>"$build_lock"
 if ! python3 "$repo/scripts/hg-build-processes.py" acquire "$work" "$repo" "$$"; then
   exec 9>&-
-  echo 'Another HG build is using this OpenWrt checkout.' >&2
+  echo 'Could not safely stop the previous HG build; no new build was started.' >&2
   lock_owner=''
   IFS= read -r lock_owner < "$build_lock" || true
   [[ -z "$lock_owner" ]] || printf 'Recorded owner: %s\n' "$lock_owner" >&2
   printf 'Lock: %s\nBuild log: %s/logs/build.log\n' "$build_lock" "$work" >&2
   if command -v fuser >/dev/null 2>&1; then
-    fuser -v -- "$build_lock" >&2 || true
+    fuser -v "$build_lock" >&2 || true
   fi
-  echo 'Wait for the existing build, or stop its confirmed process before retrying. Do not delete the lock file.' >&2
+  echo 'Inspect the reported holder before retrying. Do not delete the lock file.' >&2
   exit 1
 fi
 # tee must not prolong the lock lifetime when another writer keeps its pipe open.

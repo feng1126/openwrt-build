@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Own the HG build lock and reap verified descendants left by a dead build.
+"""Own the HG build lock and stop verified processes of the previous build.
 
 Linux /proc fdinfo ties a candidate to the actual flock open file description,
-not merely a matching command name or an open lock file. pidfds prevent signals
-from reaching a reused PID. Never unlink the lock, and never replace a live build.
+not merely a matching command name or an open lock file. Prefer pidfds; older
+runtimes use checked PID signalling. Never unlink the lock or stop other trees.
 """
 import argparse
+import errno
 import fcntl
 import json
 import os
@@ -14,6 +15,84 @@ import re
 import signal
 import sys
 import time
+
+
+_compat_notice_sent = False
+
+
+def pidfd_syscall(number, *args):
+    """Use the kernel API even when an older Python lacks pidfd wrappers."""
+    import ctypes
+    import platform
+    # These Linux ABIs use the generic pidfd syscall numbers. Unknown ABIs
+    # take the checked /proc compatibility path instead of guessing a number.
+    if platform.machine().lower() not in ('x86_64', 'amd64', 'aarch64', 'arm64',
+                                          'i386', 'i686', 'riscv64'):
+        raise OSError(errno.ENOSYS, 'No pidfd syscall mapping for this ABI')
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.syscall.restype = ctypes.c_long
+    result = libc.syscall(ctypes.c_long(number), *args)
+    if result < 0:
+        code = ctypes.get_errno()
+        raise OSError(code, os.strerror(code))
+    return result
+
+
+class SignalTarget:
+    """Hold a stable pidfd where possible; revalidate immediately before kill."""
+    unsupported = (errno.ENOSYS, errno.EPERM, errno.EACCES)
+
+    def __init__(self, pid):
+        import ctypes
+        self.fd = None
+        try:
+            if hasattr(os, 'pidfd_open'):
+                self.fd = os.pidfd_open(pid)
+            else:
+                self.fd = pidfd_syscall(434, ctypes.c_int(pid), ctypes.c_uint(0))
+        except OSError as error:
+            if error.errno not in self.unsupported:
+                raise
+
+    @staticmethod
+    def current(proc, identity):
+        current = process(proc['pid'])
+        if not current or any(current[key] != proc[key] for key in ('start', 'uid', 'cwd')):
+            return False
+        if not holds_lock(proc['pid'], identity):
+            return False
+        # Keep the last check next to signal delivery, especially on kernels
+        # without pidfd. This fallback cannot provide pidfd's atomic guarantee.
+        current = process(proc['pid'])
+        return bool(current and all(current[key] == proc[key] for key in ('start', 'uid', 'cwd')))
+
+    def send(self, proc, identity, action):
+        import ctypes
+        global _compat_notice_sent
+        if not self.current(proc, identity):
+            return False
+        if self.fd is not None:
+            try:
+                if hasattr(signal, 'pidfd_send_signal'):
+                    signal.pidfd_send_signal(self.fd, action)
+                else:
+                    pidfd_syscall(424, ctypes.c_int(self.fd), ctypes.c_int(action),
+                                  ctypes.c_void_p(), ctypes.c_uint(0))
+                return True
+            except OSError as error:
+                if error.errno not in self.unsupported:
+                    raise
+        if not _compat_notice_sent:
+            print('HG cleanup compatibility: pidfd unavailable; checking PID identity and lock before signalling', flush=True)
+            _compat_notice_sent = True
+        if not self.current(proc, identity):
+            return False
+        os.kill(proc['pid'], action)
+        return True
+
+    def close(self):
+        if self.fd is not None:
+            os.close(self.fd)
 
 
 def process(pid):
@@ -66,6 +145,16 @@ def below(path, root):
 def controller(proc, script):
     if not proc:
         return False
+    # bash may have changed cwd since resolving './build.sh'. Its open script
+    # FD also identifies the old script after git pull replaced that inode.
+    try:
+        target = os.readlink('/proc/{}/fd/255'.format(proc['pid']))
+        if target.endswith(' (deleted)'):
+            target = target[:-10]
+        if Path(target).resolve() == script:
+            return True
+    except OSError:
+        pass
     for argument in proc['args'][1:]:
         try:
             name = Path(os.fsdecode(argument))
@@ -101,64 +190,56 @@ def stop_residuals(identity, excluded, work, repo, owner, boot, namespace, drain
         metadata.get('boot') == boot and metadata.get('namespace') == namespace and
         metadata.get('work') == str(work))
     recorded = process(metadata.get('pid', -1)) if known else None
-    if not drain and recorded and recorded['start'] == metadata.get('start'):
-        raise RuntimeError(f"Existing build controller {recorded['pid']} is still running; leaving it intact")
     if drain and (not known or not recorded or recorded['pid'] != owner or
                   recorded['start'] != metadata.get('start')):
         raise RuntimeError('Exit cleanup cannot verify this build controller')
-    deadline = time.monotonic() + 3
+    deadline = None
     signalled = set()
     while True:
         candidates = holders(identity, excluded)
         if not candidates:
             return
-        if not hasattr(os, 'pidfd_open') or not hasattr(signal, 'pidfd_send_signal'):
-            raise RuntimeError('Automatic cleanup requires Linux pidfd support; no process was signalled')
         # Validate the entire batch before sending any signal. A matching name
         # alone, or just an open FD on the inode, is never sufficient.
         candidate_pids = {proc['pid'] for proc in candidates}
+        controllers = {proc['pid'] for proc in candidates if controller(proc, script)}
+        if recorded and recorded['start'] == metadata.get('start') and recorded['pid'] in candidate_pids:
+            controllers.add(recorded['pid'])
         for proc in candidates:
             if proc['pid'] <= 1 or proc['uid'] != os.geteuid() or not (
                     below(proc['cwd'], work) or below(proc['cwd'], repo)):
                 raise RuntimeError(f"Cannot establish build scope for lock holder {proc['pid']}; leaving it intact")
-            if not drain and not known:
-                ancestor = proc
-                visited = set()
-                while ancestor and ancestor['pid'] not in excluded and ancestor['pid'] not in visited:
-                    visited.add(ancestor['pid'])
-                    if controller(ancestor, script):
-                        raise RuntimeError(f"Existing build controller {ancestor['pid']} is still running; leaving it intact")
-                    ancestor = process(ancestor['ppid']) if ancestor['ppid'] > 1 else None
             # Orphan roots must be adopted by init/a known subreaper, rather
             # than belonging to a live shell or another manual lock wrapper.
             # Exit cleanup can also verify children of its current controller.
-            if not drain:
+            if not drain and proc['pid'] not in controllers:
                 parent = process(proc['ppid'])
                 if parent and parent['pid'] not in candidate_pids:
                     command = Path(os.fsdecode(parent['args'][0])).name if parent['args'] else ''
                     if parent['pid'] != 1 and command not in ('systemd', 'tini', 'dumb-init', 'docker-init'):
                         raise RuntimeError('Lock holder has an unverified live parent; manual inspection required')
+        if deadline is None:
+            deadline = time.monotonic() + 3
         force = time.monotonic() >= deadline
+        # Stop verified controllers first so they cannot keep launching work.
+        candidates.sort(key=lambda proc: (proc['pid'] not in controllers, proc['pid']))
         for proc in candidates:
             key = (proc['pid'], proc['start'])
             if key in signalled and not force:
                 continue
             try:
-                fd = os.pidfd_open(proc['pid'])
+                target = SignalTarget(proc['pid'])
             except ProcessLookupError:
                 continue
             try:
-                current = process(proc['pid'])
-                if not current or current['start'] != proc['start'] or not holds_lock(proc['pid'], identity):
-                    continue
                 action = signal.SIGKILL if force else signal.SIGTERM
-                print(f'Cleaning HG residual: pid={proc["pid"]} signal={action.name}', flush=True)
-                signal.pidfd_send_signal(fd, action)
-                signalled.add(key)
+                if target.send(proc, identity, action):
+                    print(f'Cleaning HG previous build: pid={proc["pid"]} signal={action.name}', flush=True)
+                    signalled.add(key)
             except ProcessLookupError:
                 pass
             finally:
-                os.close(fd)
+                target.close()
         if time.monotonic() > deadline + 2:
             raise RuntimeError('Build descendants did not stop; refusing to start another build')
         time.sleep(0.1)
