@@ -102,6 +102,13 @@ WLAN IRQ 检查只识别已知 handler 名称，不能排除其他未识别的�
 当前 7.6.7.3 厂商驱动提供的是 MT798x WARP/WHNAT 插件，未实现 Airoha 接口。
 不能通过设置 `WHNAT=1` 或加载 `mtk_warp` 补足缺少的数据面。
 
+软件包 r9 显式向厂商 Kbuild 传入 `CONFIG_WLAN_HOOK=n`、
+`CONFIG_WHNAT_SUPPORT=n`、`CONFIG_FAST_NAT_SUPPORT=n`，防止继承的构建设置
+误启 MT798x 专属路径。否则 `RtmpOsPktNatMagicTagInvalid()` 会引用当前内核
+没有提供的 `FOE_TAG_PROTECT`，出现赋值左值错误。没有添加假的 FOE 宏，也没有
+覆盖 skb 私有区来绕过错误；此限制不修改以太网 PPE 或防火墙 NAT 配置。
+独立的 `CONFIG_MTWIFI_AIROHA_NPU_RX_TRANSPORT` 实验选项继续默认关闭。
+
 ## 可复用的内核机制与需要实现的适配
 
 | 环节 | 参考接口 | 当前需要补齐的内容 |
@@ -210,6 +217,7 @@ python3 tests/test-hg-wifi-offload-diag.py
 python3 tests/test-mtwifi-npu-rx.py
 python3 tests/test-mtwifi-npu-bridge.py /path/to/mt79xx_20250408-705eb4.tar.xz
 python3 tests/test-mt7916-npu-firmware.py
+python3 tests/test-mtwifi-legacy-offload-isolation.py /path/to/mt79xx_20250408-705eb4.tar.xz
 python3 scripts/check-mt7916-npu-firmware.py \
   local_packages/airoha-en7581-mt7916-npu-firmware/files/en7581_MT7916_npu_rv32.bin \
   local_packages/airoha-en7581-mt7916-npu-firmware/files/en7581_MT7916_npu_data.bin

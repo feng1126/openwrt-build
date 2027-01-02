@@ -3,7 +3,7 @@ include $(INCLUDE_DIR)/kernel.mk
 
 PKG_NAME:=mtwifi-an7581
 PKG_VERSION:=7.6.7.3
-PKG_RELEASE:=8
+PKG_RELEASE:=9
 PKG_SOURCE:=mt79xx_20250408-705eb4.tar.xz
 PKG_SOURCE_URL:=https://raw.githubusercontent.com/hanwckf/immortalwrt-mt798x/refs/heads/openwrt-21.02/dl
 PKG_HASH:=b029d7b43c498193092dc6a3c857361c8835ce34bb306561c550ac0539784a78
@@ -39,12 +39,18 @@ endef
 
 # MAP/BS enables WAPP handlers. INTERWORKING and WNM_SUPPORT supply their
 # GAS/WNM types and gas.o/wnm.o; MAP_R2 alone does not provide these dependencies.
+# The MT798x WLAN hook/WHNAT/ra_nat ABI is unavailable on AN7581. Explicit
+# command-line values prevent inherited build settings from enabling it.
+# Airoha NPU RX transport is controlled independently by its opt-in option.
 MTWIFI_MAKE_OPTS = \
 	-C "$(LINUX_DIR)" \
 	$(KERNEL_MAKE_FLAGS) \
 	M="$(PKG_BUILD_DIR)/mt_wifi_ap" \
 	KCFLAGS="-Wno-error -Wno-error=implicit-function-declaration -Wno-error=int-conversion -Wno-error=incompatible-pointer-types" \
 	CONFIG_SUPPORT_OPENWRT=y \
+	CONFIG_WLAN_HOOK=n \
+	CONFIG_WHNAT_SUPPORT=n \
+	CONFIG_FAST_NAT_SUPPORT=n \
 	CONFIG_CHIP_MT7916=y \
 	CONFIG_FIRST_IF_MT7916=y \
 	CONFIG_RT_FIRST_CARD=7916 \
