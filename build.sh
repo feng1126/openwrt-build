@@ -33,9 +33,26 @@ case "$update_feeds" in auto|0|1) ;; *) echo 'HG_UPDATE_FEEDS must be auto, 0 or
 case "$clean_build" in 0|1) ;; *) echo 'HG_CLEAN must be 0 or 1' >&2; exit 1 ;; esac
 mkdir -p "$work/logs" "$work/.hg-build-cache"
 # Source preparation and build outputs must not be shared by concurrent runs.
-exec 9>"$work/.hg-build-cache/build.lock"
-flock -n 9 || { echo 'Another HG build is using this OpenWrt checkout.' >&2; exit 1; }
-exec > >(tee -a "$work/logs/build.log") 2>&1
+build_lock="$work/.hg-build-cache/build.lock"
+# Opening a contended lock must not erase the current owner's diagnostic record.
+exec 9>>"$build_lock"
+if ! flock -n 9; then
+  exec 9>&-
+  echo 'Another HG build is using this OpenWrt checkout.' >&2
+  lock_owner=''
+  IFS= read -r lock_owner < "$build_lock" || true
+  [[ -z "$lock_owner" ]] || printf 'Recorded owner: %s\n' "$lock_owner" >&2
+  printf 'Lock: %s\nBuild log: %s/logs/build.log\n' "$build_lock" "$work" >&2
+  if command -v fuser >/dev/null 2>&1; then
+    fuser -v -- "$build_lock" >&2 || true
+  fi
+  echo 'Wait for the existing build, or stop its confirmed process before retrying. Do not delete the lock file.' >&2
+  exit 1
+fi
+printf 'pid=%s host=%s started=%s\n' "$$" "${HOSTNAME:-unknown}" "$(date -u +%FT%TZ)" > "$build_lock"
+# tee must not prolong the lock lifetime when another writer keeps its pipe open.
+# Real build children retain fd 9 so interrupted, still-running work stays locked.
+exec > >(tee -a "$work/logs/build.log" 9>&-) 2>&1
 trap 'echo "Build failed at line $LINENO; see $work/logs/build.log" >&2' ERR
 if [[ "$clean_build" == 1 ]]; then
   echo 'Explicit clean build: removing outputs; keeping dl/ and .ccache/.'
