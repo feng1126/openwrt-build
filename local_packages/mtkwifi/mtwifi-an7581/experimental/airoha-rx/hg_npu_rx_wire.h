@@ -50,8 +50,14 @@ static inline int hg_npu_rmac_validate(const unsigned char *packet,
 		fc1 = packet[prefix + 1];
 		frame_type = (fc0 >> 2) & 3;
 		subtype = fc0 >> 4;
-		if (frame_type == 1)
-			header = subtype == 12 || subtype == 13 ? 10 : 16;
+		if (frame_type == 1) {
+			if (subtype == 8)
+				header = 20; /* BAR control and starting sequence. */
+			else if (subtype == 9)
+				header = 28; /* Compressed BA header and bitmap. */
+			else
+				header = subtype == 12 || subtype == 13 ? 10 : 16;
+		}
 		else if (frame_type == 0)
 			header = 24;
 		else if (frame_type == 2) {

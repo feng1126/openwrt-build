@@ -156,9 +156,12 @@ int main(void) {
  assert(!hg_npu_rmac_validate(raw,200,0));
  memset(raw,0,sizeof(raw));put32(raw,(2u<<27)|34);raw[24]=0xd4;
  assert(!hg_npu_rmac_validate(raw,34,0)); /* ACK: ten-byte control header. */
- put32(raw,(2u<<27)|39);raw[24]=0x84;
- assert(hg_npu_rmac_validate(raw,39,0)); /* BAR needs sixteen bytes. */
- put32(raw,(2u<<27)|40);assert(!hg_npu_rmac_validate(raw,40,0));
+ raw[24]=0x84;
+ for(unsigned n=26;n<44;n++) {put32(raw,(2u<<27)|n);assert(hg_npu_rmac_validate(raw,n,0));}
+ put32(raw,(2u<<27)|44);assert(!hg_npu_rmac_validate(raw,44,0)); /* BAR is twenty bytes. */
+ raw[24]=0x94;
+ for(unsigned n=26;n<52;n++) {put32(raw,(2u<<27)|n);assert(hg_npu_rmac_validate(raw,n,0));}
+ put32(raw,(2u<<27)|52);assert(!hg_npu_rmac_validate(raw,52,0)); /* BA includes the bitmap. */
  raw[24]=0x88;raw[25]=0x83;put32(raw,(2u<<27)|59);
  assert(hg_npu_rmac_validate(raw,59,0)); /* Four addresses + QoS + HT. */
  put32(raw,(2u<<27)|60);assert(!hg_npu_rmac_validate(raw,60,0));

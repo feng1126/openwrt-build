@@ -1,0 +1,35 @@
+--- a/mt_wifi/embedded/security/cmm_wpa.c
++++ b/mt_wifi/embedded/security/cmm_wpa.c
+@@ -3530,13 +3530,20 @@
+ 	IN UINT8 key_deri_alg,
+ 	OUT PEAPOL_PACKET pMsg)
+ {
+-	UCHAR *OutBuffer;
++	UCHAR *OutBuffer = NULL;
+ 	ULONG FrameLen = 0;
++	UINT frame_size;
+ 	UCHAR	mic[LEN_KEY_DESC_MIC_MAX];
+ 	UCHAR	digest[80] = {0};
+ 	UINT8 mic_len = LEN_KEY_DESC_MIC;
+-	/* allocate memory for MIC calculation*/
+-	os_alloc_mem(NULL, (PUCHAR *)&OutBuffer, 512);
++	/* The packet builders allocate TX_EAPOL_BUFFER, not a 512-byte frame.
++	 * Bound the declared frame before allocating/copying the scratch image. */
++	if (!pMsg)
++		return;
++	frame_size = CONV_ARRARY_TO_UINT16(pMsg->Body_Len) + 4;
++	if (frame_size < sizeof(*pMsg) || frame_size > TX_EAPOL_BUFFER)
++		return;
++	os_alloc_mem(NULL, (PUCHAR *)&OutBuffer, frame_size);
+ 
+ 	if (OutBuffer == NULL) {
+ 		MTWF_DBG(NULL, DBG_CAT_SEC, DBG_SUBCAT_ALL, DBG_LVL_ERROR, "!!!CalculateMIC: no memory!!!\n");
+@@ -3545,7 +3552,7 @@
+ 
+ 	/* make a frame for calculating MIC.*/
+ 	MakeOutgoingFrame(OutBuffer, &FrameLen,
+-					  CONV_ARRARY_TO_UINT16(pMsg->Body_Len) + 4, pMsg,
++					  frame_size, pMsg,
+ 					  END_OF_ARGS);
+ 	NdisZeroMemory(mic, sizeof(mic));
+ 

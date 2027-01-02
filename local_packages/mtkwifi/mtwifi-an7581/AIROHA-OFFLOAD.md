@@ -166,6 +166,30 @@ DBDC/HIF 布局、停止确认与有线 PPE 兼容性，然后才实现和启用
 
 ## 检查方法
 
+### 能否通过路由器参数直接开启
+
+当前 r9/r10 代码不能。现有选项的实际作用如下：
+
+| 名称 | 类型 | 实际作用 |
+|---|---|---|
+| `hg_npu_debug` | 模块运行参数 | 限速打印接收桥的丢弃原因，默认关闭 |
+| `hg_npu_diag_abi` | 只读模块参数 | 标识本版诊断接口，不能启动硬件 |
+| `CONFIG_MTWIFI_AIROHA_NPU_RX_TRANSPORT` | 构建选项 | 编译独立 RX 内存/描述符库，不注册硬件后端，不自动加载 |
+| DAT `WHNAT` | 旧厂商配置 | 对应 MT798x 插件；本 AN7581 构建关闭其旧接口，不能作为 Airoha 启动开关 |
+
+代码检查：016 只导出 `hg_mtwifi_npu_receive()`；实验模块只导出分配、轮询及
+生命周期函数，缺少连接 adapter 的注册入口、硬件 probe/初始化调用者。当前
+补丁链没有调用 Airoha WLAN mailbox/预留区初始化，也没有挂接 PPE 的
+`ndo_fill_forward_path`/`ndo_setup_tc`。因此加载库或修改日志参数不会使 NPU
+接管无线队列。应先实现并验证后端 start/stop、IRQ/NAPI、TX 回收及 PPE，
+才能提供有实际作用的运行时 enable 参数。
+
+已知固件的成功应答也不能单独充当停止确认，见上面的固件协议阻塞说明。
+本次未添加虚假的启动开关，也未在实机切换共享 NPU 固件或 DMA 队列。
+
+最新 r10 的 MAC/FORTIFY 兼容及帧长度修复见 [RUNTIME-COMPAT.md](RUNTIME-COMPAT.md)，
+这些修复不会改变 NPU 后端尚未接通的状态。
+
 普通固件安装后，或使用同样文件覆盖安装诊断脚本后，可运行：
 
 ```sh

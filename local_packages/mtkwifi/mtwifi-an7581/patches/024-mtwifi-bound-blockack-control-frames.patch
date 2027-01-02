@@ -1,0 +1,39 @@
+--- a/mt_wifi/embedded/common/cmm_data.c
++++ b/mt_wifi/embedded/common/cmm_data.c
+@@ -4903,6 +4903,17 @@
+ 	FRAME_CONTROL *FC = (FRAME_CONTROL *)pRxBlk->FC;
+ 	PNDIS_PACKET pRxPacket = pRxBlk->pRxPacket;
+ 
++	/* Check before any subtype-specific BAR fields or BA bitmap are read. */
++	if (pRxBlk->DataSize < sizeof(FRAME_CONTROL)
++#ifdef DOT11_N_SUPPORT
++	    || (FC->SubType == SUBTYPE_BLOCK_ACK_REQ && pRxBlk->DataSize < sizeof(FRAME_BA_REQ))
++	    || (FC->SubType == SUBTYPE_BLOCK_ACK && pRxBlk->DataSize < sizeof(FRAME_MTBA))
++#endif
++	   ) {
++		RELEASE_NDIS_PACKET(pAd, pRxPacket, NDIS_STATUS_FAILURE);
++		return;
++	}
++
+ 	MTWF_DBG(pAd, DBG_CAT_CFG, DBG_SUBCAT_ALL, DBG_LVL_INFO, "%s - subtype:%d\n", __func__, FC->SubType);
+ 
+ 	switch (FC->SubType) {
+--- a/mt_wifi/embedded/include/hg_npu_rx_wire.h
++++ b/mt_wifi/embedded/include/hg_npu_rx_wire.h
+@@ -50,8 +50,14 @@
+ 		fc1 = packet[prefix + 1];
+ 		frame_type = (fc0 >> 2) & 3;
+ 		subtype = fc0 >> 4;
+-		if (frame_type == 1)
+-			header = subtype == 12 || subtype == 13 ? 10 : 16;
++		if (frame_type == 1) {
++			if (subtype == 8)
++				header = 20; /* BAR control and starting sequence. */
++			else if (subtype == 9)
++				header = 28; /* Compressed BA header and bitmap. */
++			else
++				header = subtype == 12 || subtype == 13 ? 10 : 16;
++		}
+ 		else if (frame_type == 0)
+ 			header = 24;
+ 		else if (frame_type == 2) {
