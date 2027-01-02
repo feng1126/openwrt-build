@@ -73,6 +73,10 @@ int hg_npu_tx_complete(struct hg_npu_tx *tx, u32 consumer, int budget);
  * Rejects unknown/duplicate/out-of-range tokens; not a user enable parameter.
  */
 int hg_npu_tx_release_token(struct hg_npu_tx *tx, u32 token);
+/* True until BOTH host consumption and TX-free complete (or proven stop).
+ * Used by the private token allocator; a TX-free alone must not recycle IDs.
+ */
+bool hg_npu_tx_token_pending(struct hg_npu_tx *tx, u32 token);
 void hg_npu_tx_get_stats(struct hg_npu_tx *tx, struct hg_npu_tx_stats *stats);
 /* Refuses while live. After verified quiescence, aborts remaining owned skbs.
  * Backend serializes lifecycle/layout/free against all other API callers.

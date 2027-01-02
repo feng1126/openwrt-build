@@ -1,0 +1,212 @@
+--- a/include/linux/soc/airoha/airoha_offload.h
++++ b/include/linux/soc/airoha/airoha_offload.h
+@@ -14,6 +14,8 @@
+ 	PPE_CPU_REASON_HIT_UNBIND_RATE_REACHED = 0x0f,
+ };
+ 
++#define AIROHA_PPE_WLAN_TX_GATE_API 1
++
+ struct airoha_ppe_dev {
+ 	struct {
+ 		int (*setup_tc_block_cb)(struct airoha_ppe_dev *dev,
+@@ -21,6 +23,7 @@
+ 		void (*check_skb)(struct airoha_ppe_dev *dev,
+ 				  struct sk_buff *skb, u16 hash,
+ 				  bool rx_wlan);
++		int (*wlan_tx_gate)(struct airoha_ppe_dev *dev, bool enable);
+ 	} ops;
+ 
+ 	void *priv;
+@@ -64,6 +67,17 @@
+ {
+ }
+ #endif
++
++/* Process context; disabling closes the bind gate before invalidating
++ * existing wireless destinations. Errors retain WLAN DMA ownership. */
++static inline int airoha_ppe_dev_wlan_tx_gate(struct airoha_ppe_dev *dev, bool enable)
++{
++#if IS_REACHABLE(CONFIG_NET_AIROHA)
++	return dev && dev->ops.wlan_tx_gate ? dev->ops.wlan_tx_gate(dev, enable) : -EOPNOTSUPP;
++#else
++	return -EOPNOTSUPP;
++#endif
++}
+ 
+ #define NPU_NUM_CORES		8
+ #define NPU_NUM_IRQ		6
+--- a/drivers/net/ethernet/airoha/airoha_eth.h
++++ b/drivers/net/ethernet/airoha/airoha_eth.h
+@@ -556,6 +556,7 @@
+ 
+ struct airoha_ppe {
+ 	struct airoha_ppe_dev dev;
++	bool wlan_tx_blocked;
+ 	struct airoha_eth *eth;
+ 
+ 	void *foe;
+--- a/drivers/net/ethernet/airoha/airoha_ppe.c
++++ b/drivers/net/ethernet/airoha/airoha_ppe.c
+@@ -673,6 +673,22 @@
+ 	return !memcmp(&e->data.d, &hwe->d, len - sizeof(hwe->ib1));
+ }
+ 
++
++/* Read the actual entry format; IB2 is not at one common union offset. */
++static bool airoha_ppe_foe_is_wlan_tx(const struct airoha_foe_entry *entry)
++{
++	u32 type = FIELD_GET(AIROHA_FOE_IB1_BIND_PACKET_TYPE, entry->ib1);
++	u32 ib2;
++
++	if (type == PPE_PKT_TYPE_BRIDGE)
++		ib2 = entry->bridge.ib2;
++	else if (type >= PPE_PKT_TYPE_IPV6_ROUTE_3T)
++		ib2 = entry->ipv6.ib2;
++	else
++		ib2 = entry->ipv4.ib2;
++	return FIELD_GET(AIROHA_FOE_IB2_PSE_PORT, ib2) == FE_PSE_PORT_CDM4;
++}
++
+ static int airoha_ppe_foe_commit_entry(struct airoha_ppe *ppe,
+ 				       struct airoha_foe_entry *e,
+ 				       u32 hash, bool rx_wlan)
+@@ -683,6 +699,11 @@
+ 	struct airoha_eth *eth = ppe->eth;
+ 	struct airoha_npu *npu;
+ 	int err = 0;
++
++	if (ppe->wlan_tx_blocked &&
++	    FIELD_GET(AIROHA_FOE_IB1_BIND_STATE, e->ib1) == AIROHA_FOE_STATE_BIND &&
++	    airoha_ppe_foe_is_wlan_tx(e))
++		return -ESHUTDOWN;
+ 
+ 	memcpy(&hwe->d, &e->d, sizeof(*hwe) - sizeof(hwe->ib1));
+ 	wmb();
+@@ -806,8 +827,12 @@
+ 	}
+ 
+ 	hwe.bridge.data = e->data.bridge.data;
+-	airoha_ppe_foe_commit_entry(ppe, &hwe, hash, rx_wlan);
+-
++	type = airoha_ppe_foe_commit_entry(ppe, &hwe, hash, rx_wlan);
++	if (type) {
++		hlist_del(&f->l2_subflow_node);
++		kfree(f);
++		return type;
++	}
+ 	return 0;
+ }
+ 
+@@ -846,9 +871,10 @@
+ 		if (!airoha_ppe_foe_compare_entry(e, hwe))
+ 			continue;
+ 
+-		airoha_ppe_foe_commit_entry(ppe, &e->data, hash, rx_wlan);
+-		commit_done = true;
+-		e->hash = hash;
++		if (!airoha_ppe_foe_commit_entry(ppe, &e->data, hash, rx_wlan)) {
++			commit_done = true;
++			e->hash = hash;
++		}
+ 	}
+ 
+ 	if (commit_done)
+@@ -1499,6 +1525,90 @@
+ }
+ EXPORT_SYMBOL_GPL(airoha_ppe_put_dev);
+ 
++
++/* ppe_lock held. Propagate a failed SRAM mailbox invalidate: an ACK timeout
++ * must not be reported to WLAN as permission to free its DMA allocations. */
++static int airoha_ppe_wlan_invalidate(struct airoha_ppe *ppe,
++				       struct airoha_flow_table_entry *entry)
++{
++	struct airoha_foe_entry *current_entry, invalid;
++	int ret;
++
++	if (entry->hash == 0xffff)
++		return 0;
++	current_entry = airoha_ppe_foe_get_entry_locked(ppe, entry->hash);
++	if (!current_entry)
++		return -EIO;
++	/* The hardware may have aged/reused the slot. Do not overwrite a new
++	 * wired flow merely because the software entry retained its old hash. */
++	if (!airoha_ppe_foe_is_wlan_tx(current_entry)) {
++		entry->hash = 0xffff;
++		return 0;
++	}
++	memcpy(&invalid, current_entry, sizeof(invalid));
++	invalid.ib1 &= ~AIROHA_FOE_IB1_BIND_STATE;
++	invalid.ib1 |= FIELD_PREP(AIROHA_FOE_IB1_BIND_STATE, AIROHA_FOE_STATE_INVALID);
++	ret = airoha_ppe_foe_commit_entry(ppe, &invalid, entry->hash, false);
++	if (!ret)
++		entry->hash = 0xffff;
++	return ret;
++}
++
++/* Process context. Gate and invalidate every wired->wireless hardware leaf,
++ * retaining TC software rules for a later verified WiFi start. No wired->wired
++ * entries are removed. All new bind paths share the same gate in commit_entry.
++ */
++static int airoha_ppe_wlan_tx_gate(struct airoha_ppe_dev *device, bool enable)
++{
++	struct airoha_ppe *ppe = device->priv;
++	struct rhashtable_iter iterator;
++	struct airoha_flow_table_entry *entry;
++	int ret = 0;
++
++	mutex_lock(&flow_offload_mutex);
++	spin_lock_bh(&ppe_lock);
++	ppe->wlan_tx_blocked = !enable;
++	spin_unlock_bh(&ppe_lock);
++	if (enable)
++		goto out;
++
++	rhashtable_walk_enter(&ppe->eth->flow_table, &iterator);
++	ret = rhashtable_walk_start_check(&iterator);
++	if (ret && ret != -EAGAIN) goto walk_out;
++	ret = 0;
++	while ((entry = rhashtable_walk_next(&iterator))) {
++		struct airoha_flow_table_entry *child;
++
++		if (IS_ERR(entry)) {
++			if (PTR_ERR(entry) == -EAGAIN)
++				continue;
++			ret = PTR_ERR(entry);
++			break;
++		}
++		if (!airoha_ppe_foe_is_wlan_tx(&entry->data))
++			continue;
++		spin_lock_bh(&ppe_lock);
++		if (entry->type == FLOW_TYPE_L2) {
++			hlist_for_each_entry(child, &entry->l2_flows, l2_subflow_node) {
++				ret = airoha_ppe_wlan_invalidate(ppe, child);
++				if (ret)
++					break;
++			}
++		} else {
++			ret = airoha_ppe_wlan_invalidate(ppe, entry);
++		}
++		spin_unlock_bh(&ppe_lock);
++		if (ret)
++			break;
++	}
++walk_out:
++	rhashtable_walk_stop(&iterator);
++	rhashtable_walk_exit(&iterator);
++out:
++	mutex_unlock(&flow_offload_mutex);
++	return ret;
++}
++
+ int airoha_ppe_init(struct airoha_eth *eth)
+ {
+ 	int foe_size, err, ppe_num_stats_entries;
+@@ -1511,6 +1621,7 @@
+ 
+ 	ppe->dev.ops.setup_tc_block_cb = airoha_ppe_setup_tc_block_cb;
+ 	ppe->dev.ops.check_skb = airoha_ppe_check_skb;
++	ppe->dev.ops.wlan_tx_gate = airoha_ppe_wlan_tx_gate;
+ 	ppe->dev.priv = ppe;
+ 	ppe->eth = eth;
+ 	eth->ppe = ppe;

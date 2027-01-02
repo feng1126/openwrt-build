@@ -1,0 +1,102 @@
+--- a/mt_wifi/mac/mt_fmac.c
++++ b/mt_wifi/mac/mt_fmac.c
+@@ -3659,13 +3659,11 @@
+ 			if (que->band_idx == 0) {
+ 				if (que->pkt_token[token_id].Reprocessed) {
+ 					que->pkt_token[token_id].Reprocessed = FALSE;
+-					data += 4;
+ 					continue;
+ 				}
+ 			} else {
+ 				if (que->pkt_token[token_id - cap->tkn_info.band0_token_cnt].Reprocessed) {
+ 					que->pkt_token[token_id - cap->tkn_info.band0_token_cnt].Reprocessed = FALSE;
+-					data += 4;
+ 					continue;
+ 				}
+ 			}
+@@ -3738,7 +3736,7 @@
+ 		data += 4;
+ 	}
+ 
+-	if (token_tx_get_state(que) &&
++	if (que && token_tx_get_state(que) &&
+ 			 (token_tx_get_free_cnt(que)
+ 			 >= token_tx_get_hwmark(que))) {
+ 		token_tx_set_state(que, TX_TOKEN_HIGH);
+@@ -3923,6 +3921,32 @@
+ }
+ 
+ 
++/* Validate before releasing packets: P/H records and unused halves do not
++ * advance the MSDU count and therefore cannot bound the original token loop. */
++static BOOLEAN hg_txfree_v3_valid(const UINT8 *data, UINT32 bytes, UINT32 count)
++{
++	UINT32 offset = 0, seen = 0, word, i;
++
++	if (bytes & 3)
++		return FALSE;
++	while (seen < count) {
++		if (bytes - offset < 4)
++			return FALSE;
++		word = (UINT32)data[offset] | ((UINT32)data[offset + 1] << 8) |
++			((UINT32)data[offset + 2] << 16) | ((UINT32)data[offset + 3] << 24);
++		offset += 4;
++		if (word & (TXDONE_MT7986_P | TXDONE_MT7986_H))
++			continue;
++		for (i = 0; i < 2; i++) {
++			if (((word >> (15 * i)) & 0x7fff) != 0x7fff)
++				seen++;
++		}
++		if (seen > count)
++			return FALSE;
++	}
++	return TRUE;
++}
++
+ static UINT32 mtf_v3_txdone_handle(RTMP_ADAPTER *pAd, PKT_TOKEN_CB *cb,
+ 									VOID *ptr)
+ {
+@@ -3946,7 +3970,13 @@
+ 
+ 		token_list = TXRX_NOTE_GET_TOKEN_LIST(ptr);
+ 
+-		tx_free_v3_notify_handler(pAd, cb, token_list, token_cnt);
++		/* RX owns the enclosing DMA buffer. Validate its declared event
++		 * payload before any token queue or packet can be changed. */
++		if (rx_byte_cnt < 8 ||
++		    !hg_txfree_v3_valid(token_list, rx_byte_cnt - 8, token_cnt))
++			return FALSE;
++		if (token_cnt)
++			tx_free_v3_notify_handler(pAd, cb, token_list, token_cnt);
+ 		break;
+ 
+ 	default:
+--- a/mt_wifi/include/mac/mac_mt/fmac/mt_fmac.h
++++ b/mt_wifi/include/mac/mac_mt/fmac/mt_fmac.h
+@@ -131,7 +131,7 @@
+ #define TXDONE_MSDU_ID_CNT_MASK (0x7f << 16)
+ #define TXDONE_E2_MSDU_ID_CNT_MASK (0x3ff << 16)
+ #define TXDONE_MSDU_ID_CNT_SHIFT 16
+-#define TXDONE_PKT_TYPE_MASK (0x1f << 27)
++#define TXDONE_PKT_TYPE_MASK (0x1fU << 27)
+ #define TXDONE_PKT_TYPE_SHIFT 27
+ 
+ /* TXDONE DW1 */
+@@ -182,7 +182,7 @@
+ #define TXDONE_MT7986_WLAN_ID_SHIFT 14
+ #define TXDONE_MT7986_QID_MASK (0x7f << 24)
+ #define TXDONE_MT7986_QID_SHIFT 24
+-#define TXDONE_MT7986_P (1 << 31)
++#define TXDONE_MT7986_P (1U << 31)
+ #define TXDONE_MT7986_TX_DELAY_MASK 0xfff
+ #define TXDONE_MT7986_TX_DELAY_SHIFT 0
+ #define TXDONE_MT7986_AIR_DELAY_MASK (0xfff << 12)
+@@ -194,7 +194,7 @@
+ #define TXDONE_MT7986_H (1 << 30)
+ #define TXDONE_MT7986_MSDU_ID_MASK (0x7fff)
+ #define TXDONE_MT7986_MSDU_ID_SHIFT 15
+-#define TXDONE_MT7986_P (1 << 31)
++#define TXDONE_MT7986_P (1U << 31)
+ 
+ 
+ struct GNU_PACKED txdone_event {

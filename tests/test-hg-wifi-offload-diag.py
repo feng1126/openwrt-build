@@ -41,6 +41,11 @@ with tempfile.TemporaryDirectory() as directory:
     assert 'TIMER:' not in data and 'GIC timer' not in data
     assert 'installed_firmware_sha256.en7581_MT7916_npu_data.bin=' in data
     assert 'irq:unknown' in data
+    write('proc/interrupts', b'1: 9 0 GIC airoha-npu-mbox\n'
+          b'45: 23 0 GIC hg-mtwifi-npu\n46: 7 0 GIC mt7915-npu-rx\n')
+    data = run()
+    assert 'wlan_npu_irq_handlers=2' in data
+    assert 'irq.45:' in data and 'hg-mtwifi-npu' in data and 'irq.46:' in data
     assert 'diagnostic_driver_not_running' in run('--driver', expected=2)
     for args in [('--samples', '0', '1'), ('--samples', '61', '1'),
                  ('--samples', '1', '0'), ('--samples', '1', '61'),
@@ -51,6 +56,14 @@ with tempfile.TemporaryDirectory() as directory:
     write('sys/module/mt_wifi/parameters/hg_npu_diag_abi', b'rx-bridge-v1-no-dma-handoff\n')
     assert 'driver_diag_abi=rx-bridge-v1-no-dma-handoff' in run('status')
     run('--driver', expected=2)  # Fixture roots must never invoke the host iwpriv.
+    write('sys/module/mt_wifi/parameters/hg_npu_diag_abi', b'hg-rx-tx-transport-v1\n')
+    write('lib/firmware/airoha/hg_mt7916_npu_rv32.bin', b'firmware-test')
+    write('lib/firmware/airoha/hg_mt7916_npu_data.bin', b'data-test')
+    data = run('status')
+    assert 'hg_transport_firmware_installed=yes' in data
+    assert 'installed_firmware_sha256.hg_mt7916_npu_rv32.bin=' in data
+    assert 'driver_transport_enable=' in data and 'driver_transport_poisoned=' in data
+    run('--driver', expected=2)
     write('sys/firmware/devicetree/base/compatible', b'other,board\0')
     assert 'unsupported_board' in run(expected=2)
 

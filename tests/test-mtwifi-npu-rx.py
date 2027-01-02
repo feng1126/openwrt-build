@@ -115,6 +115,8 @@ static void complete(struct hg_npu_rx *rx,unsigned index,unsigned total,unsigned
 }
 static void finish(struct hg_npu_rx *rx) {
  hg_npu_rx_mark_quiesced(rx);hg_npu_rx_mark_quiesced(rx);
+ assert(hg_npu_rx_mark_live(rx)==-EBUSY);
+ assert(!hg_npu_rx_ready(rx)&&!hg_npu_rx_poll(rx,8));
  assert(!module_refs);assert(hg_npu_rx_free(rx)==0);
  assert(!allocations && !device.refs);
 }
@@ -174,6 +176,20 @@ int main(void) {
  hg_npu_rx_get_stats(rx,&stats);
  assert(stats.packets==4&&stats.bytes==128+5000+5000+64);
  assert(stats.allocation_drops==1&&stats.malformed==4);
+ /* A stop can leave completed packets and a partial-chain drain state.
+  * Reopening must not deliver these as part of a new hardware epoch. */
+ complete(rx,rx->tail,64,64,0,0,false,0x77);rx->discarding=true;
+ unsigned before_stop=delivered, stopped_tail=rx->tail;
+ hg_npu_rx_mark_quiesced(rx);
+ assert(hg_npu_rx_mark_live(rx)==-EBUSY&&!module_refs);
+ assert(!hg_npu_rx_poll(rx,8)&&delivered==before_stop&&rx->tail==stopped_tail);
+ finish(rx);
+ /* A quiesce before the first start and a failed module pin don't consume
+  * the ring. A genuinely fresh ring remains usable after the old one stops. */
+ rx=new_ring(&rx);hg_npu_rx_mark_quiesced(rx);
+ assert(!hg_npu_rx_mark_live(rx));
+ complete(rx,0,64,64,0,0,false,0x88);
+ assert(hg_npu_rx_poll(rx,1)==1&&delivered==before_stop+1);
  finish(rx);
  /* Pure decoder fuzzing: no out-of-range walk, integer wrap, or mutation. */
  uint32_t seed=1;

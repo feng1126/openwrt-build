@@ -36,9 +36,12 @@ for code in variants:
     result = checker.inspect(code, data)
     assert result['status'] == 'blocked_unverified_quiescence'
     assert result['full_offload_ready'] is False
-    assert len(result['checks']) == 4
+    assert len(result['checks']) == 5
     assert result['checks']['mt76_stop_handshake']['set_command'] == 24
     assert result['checks']['mt76_stop_handshake']['get_command'] == 0
+    tx = result['checks']['legacy_host_tx_setup']
+    assert tx['implemented'] is False
+    assert set(tx['commands']) == {'19', '20', '21', '22', '23'}
 
 for bad_code, bad_data in [(b'', data), (code[:12], data),
                            (code[:-1] + bytes([code[-1] ^ 1]), data),

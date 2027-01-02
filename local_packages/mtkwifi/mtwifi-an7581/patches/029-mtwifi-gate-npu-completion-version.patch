@@ -1,0 +1,15 @@
+--- a/mt_wifi/mac/mt_fmac.c
++++ b/mt_wifi/mac/mt_fmac.c
+@@ -4065,6 +4065,12 @@
+ #endif /* RT_BIG_ENDIAN */
+ 
+ 	UINT8 ver = ((txdone->txdone_1 & TXDONE_VER_MASK) >> TXDONE_VER_SHIFT);
++#ifdef HG_AIROHA_NPU_BACKEND
++	/* A different event decoder must never feed reserved HG token IDs into
++	 * a legacy software dequeue. This transport supports MT7916 v3 only. */
++	if (hg_mtwifi_npu_transport(pAd) && ver != MT7916_TXDONE)
++		return FALSE;
++#endif
+ 
+ 	if (ver == MT7615_TXDONE || ver == MT7622_TXDONE)
+ 		mtf_v0_txdone_handle(pAd, cb, ptr);

@@ -1,0 +1,107 @@
+--- a/mt_wifi/embedded/include/hg_npu_vendor.h
++++ b/mt_wifi/embedded/include/hg_npu_vendor.h
+@@ -4,6 +4,14 @@
+ #ifdef HG_AIROHA_NPU_BACKEND
+ #include <linux/rcupdate.h>
+ struct hg_npu_route;
++void hg_mtwifi_npu_adapter_free(void *adapter);
++void hg_mtwifi_npu_add_stats(void *adapter, unsigned int index, void *statistics);
++int hg_mtwifi_npu_setup_tc(struct net_device *dev, enum tc_setup_type type, void *data);
++int hg_mtwifi_npu_forward_path(struct net_device_path_ctx *ctx, struct net_device_path *path);
++bool hg_mtwifi_npu_ingress(void *adapter, void *wdev, struct sk_buff *skb);
++bool hg_mtwifi_npu_ppe_receive(void *adapter, struct sk_buff *skb, u32 info, u32 data);
++int hg_mtwifi_npu_ppe_tx_done(void *adapter, u32 token);
++
+ int hg_mtwifi_npu_bind_tx_route(void *adapter, struct hg_npu_route *route);
+ int hg_mtwifi_npu_unbind_tx_route(void *adapter, struct hg_npu_route *route);
+ int hg_mtwifi_npu_route_tx_complete(void *adapter, unsigned int token);
+@@ -25,6 +33,10 @@
+ int hg_mtwifi_npu_cpu_begin(void *adapter, void *block, unsigned long *flags);
+ void hg_mtwifi_npu_cpu_end(void *adapter, void *block, unsigned long flags);
+ #else
++#define hg_mtwifi_npu_add_stats(adapter, index, statistics) ((void)0)
++#define hg_mtwifi_npu_adapter_free(adapter) ((void)0)
++#define hg_mtwifi_npu_ingress(adapter, wdev, skb) false
++#define hg_mtwifi_npu_ppe_receive(adapter, skb, info, data) false
+ #define hg_mtwifi_npu_transport(adapter) false
+ #define hg_mtwifi_npu_cpu_begin(adapter, block, flags) 0
+ #define hg_mtwifi_npu_cpu_end(adapter, block, flags) ((void)0)
+--- a/mt_wifi/embedded/include/rtmp.h
++++ b/mt_wifi/embedded/include/rtmp.h
+@@ -7700,7 +7700,8 @@
+ struct _RTMP_ADAPTER {
+ #ifdef HG_AIROHA_NPU_BACKEND
+ 	void __rcu *hg_npu_route;
+-	void *hg_npu_port;
++	void __rcu *hg_npu_port;
++	void *hg_npu_ppe_owner;
+ 	char hg_npu_reason[40];
+ 	UINT32 hg_npu_sw_end[2], hg_npu_sw_count[2];
+ 	UINT32 hg_npu_sw_array[2], hg_npu_sw_high[2];
+--- a/mt_wifi/embedded/common/cmm_data.c
++++ b/mt_wifi/embedded/common/cmm_data.c
+@@ -3634,6 +3634,7 @@
+ 			}
+ 		}
+ #endif
++		if (hg_mtwifi_npu_ingress(pAd, wdev, pPacket)) return;
+ 		announce_802_3_packet(pAd, pPacket, op_mode);
+ 	} else {
+ 		MTWF_DBG(pAd, DBG_CAT_RX, DBG_SUBCAT_ALL, DBG_LVL_INFO, "%s(): No need to send to OS!\n", __func__);
+--- a/mt_wifi/embedded/common/hif_pci.c
++++ b/mt_wifi/embedded/common/hif_pci.c
+@@ -3629,6 +3629,7 @@
+ 	reason = "nonlinear_skb";
+ 	if (skb_is_nonlinear(skb))
+ 		goto drop;
++	if (hg_mtwifi_npu_ppe_receive(ad, skb, info, data)) return;
+ 	validation = hg_npu_rmac_validate(skb->data, skb->len, ctx->band);
+ 	reason = validation == -EOPNOTSUPP ? "unsupported_rmac" : "invalid_rmac";
+ 	if (validation)
+--- a/mt_wifi/os/linux/rt_linux.c
++++ b/mt_wifi/os/linux/rt_linux.c
+@@ -39,6 +39,9 @@
+ #include <linux/notifier.h>
+ #include <linux/oom.h>
+ #include <linux/netdevice.h>
++#ifdef HG_AIROHA_NPU_BACKEND
++#include "hg_npu_vendor.h"
++#endif
+ #include <linux/etherdevice.h>
+ #include <linux/mm.h>
+ #include <linux/preempt.h>
+@@ -2040,6 +2043,14 @@
+ 
+ #if (KERNEL_VERSION(2, 6, 24) <= LINUX_VERSION_CODE)
+ #if (KERNEL_VERSION(2, 6, 31) <= LINUX_VERSION_CODE)
++#ifdef HG_AIROHA_NPU_BACKEND
++	if (!strcmp(pNetDev->name, "ra0") || !strcmp(pNetDev->name, "rai0")) {
++		pNetDevOps->ndo_setup_tc = hg_mtwifi_npu_setup_tc;
++		pNetDevOps->ndo_fill_forward_path = hg_mtwifi_npu_forward_path;
++		pNetDev->hw_features |= NETIF_F_HW_TC;
++		pNetDev->features |= NETIF_F_HW_TC;
++	}
++#endif
+ 	pNetDevOps->ndo_validate_addr = NULL;
+ 	/*pNetDev->netdev_ops = ops; */
+ #else
+--- a/mt_wifi/os/linux/rt_profile.c
++++ b/mt_wifi/os/linux/rt_profile.c
+@@ -2249,6 +2249,7 @@
+ 	multi_inf_adapt_unreg((VOID *) pAd);
+ #endif /* MULTI_INF_SUPPORT */
+ 
++	hg_mtwifi_npu_adapter_free(pAd);
+ 	hif = hc_get_hif_ctrl(pAd->hdev_ctrl);
+ 	os_cookie = (POS_COOKIE)pAd->OS_Cookie;
+ #ifdef RLM_CAL_CACHE_SUPPORT
+--- a/mt_wifi/embedded/common/cmm_cfg.c
++++ b/mt_wifi/embedded/common/cmm_cfg.c
+@@ -1627,6 +1627,7 @@
+ 				pStats->tx_packets = pAd->ApCfg.MBSSID[index].TxCount;
+ 				pStats->rx_bytes = pAd->ApCfg.MBSSID[index].ReceivedByteCount;
+ 				pStats->tx_bytes = pAd->ApCfg.MBSSID[index].TransmittedByteCount;
++				hg_mtwifi_npu_add_stats(pAd, index, pStats);
+ 				pStats->rx_errors = pAd->ApCfg.MBSSID[index].RxErrorCount;
+ 				pStats->tx_errors = pAd->ApCfg.MBSSID[index].TxErrorCount;
+ 				pStats->multicast = pAd->ApCfg.MBSSID[index].mcPktsRx; /* multicast packets received */

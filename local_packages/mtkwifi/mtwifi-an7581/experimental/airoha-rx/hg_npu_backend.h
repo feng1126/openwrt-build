@@ -60,6 +60,18 @@ int hg_npu_backend_submit(struct hg_npu_backend *backend, struct sk_buff *skb,
 /* Vendor TX-free event path, after validating adapter/token/epoch. Separate
  * from host descriptor polling. Must be synchronized before quiesced/free. */
 int hg_npu_backend_tx_done(struct hg_npu_backend *backend, u32 token);
+bool hg_npu_backend_token_pending(struct hg_npu_backend *backend, u32 token);
+/* Atomic-context MMIO query: 1 when the firmware consumed every published
+ * host descriptor, 0 when pending, negative on MMIO/protocol/shutdown error.
+ * Not a TX-free/payload-read completion; peer fences additionally drain the
+ * radio TX DMA descriptor consumer before changing WCID/key state.
+ */
+int hg_npu_backend_host_tx_empty(struct hg_npu_backend *backend);
+/* Route owners must unpublish/synchronize their vendor RCU slot and release
+ * these pins before backend_free. Caller serializes against lifecycle/free.
+ */
+int hg_npu_backend_pin_route(struct hg_npu_backend *backend);
+void hg_npu_backend_unpin_route(struct hg_npu_backend *backend);
 void hg_npu_backend_get_state(struct hg_npu_backend *backend,
 	struct hg_npu_backend_state *state);
 /* Refuses an armed backend until paused AND hardware marked quiesced. */

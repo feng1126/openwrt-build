@@ -37,7 +37,10 @@ struct hg_npu_rx *hg_npu_rx_alloc(struct device *dma_dev, u32 count, u32 capacit
 void hg_npu_rx_get_layout(struct hg_npu_rx *rx, struct hg_npu_rx_layout *layout);
 int hg_npu_rx_mark_live(struct hg_npu_rx *rx);
 /* Caller must first stop producer DMA and disable/synchronize IRQ and polling.
- * An uncertain firmware acknowledgement is NOT sufficient to free memory. */
+ * An uncertain firmware acknowledgement is NOT sufficient to free memory.
+ * A started ring is single-use: mark_live returns -EBUSY after quiescence.
+ * Allocate a fresh layout for another DMA epoch; stale DONE/indices/scatter
+ * state must not be reused, even if the previous ring appears empty. */
 void hg_npu_rx_mark_quiesced(struct hg_npu_rx *rx);
 int hg_npu_rx_poll(struct hg_npu_rx *rx, int budget);
 /* Non-consuming recheck for NAPI rearm: false for incomplete fragment chains.

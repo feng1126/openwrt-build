@@ -1,158 +1,178 @@
-# MT7916 后端调度与驱动接入
+# HG5585F MT7916 NPU 与 PPE 无线接入
 
-当前 r11 实验实现已把 RX/TX 库接到真实的 Linux IRQ/NAPI/MMIO 调度代码
-`experimental/airoha-rx/hg_npu_backend.c`。这不是模拟运行时后端，但测试环境的
-IRQ、NAPI 和寄存器原语是模拟的；**还没有厂商驱动调用者、固件握手或实际
-WFDMA 接管**，完整卸载仍未启用。实验构建选项默认关闭，不自动加载。
-没有在 `10.10.10.25` 上加载这个头文件编译环境产生的模块或改写寄存器。
+本次补齐了匹配固件的握手、双 HIF WFDMA 接管和 TX token 分流，以及原厂
+驱动的启动、关闭、异常隔离和 CPU 回退调用点。代码为实验实现，**尚未完成
+目标固件构建和实机验收**。不能把离线测试、模块头文件编译或中断注册，解释
+为路由器已启用硬件加速。
 
-后续按最新 mt76 增加了 provider-aware 的 `hg_npu_backend_attach()` 与真正
-stop 命令的固件核对，见 [MT76-NPU-COMPARISON.md](MT76-NPU-COMPARISON.md)。
-attach 只完成 provider 和内存准备，没有被厂商驱动调用，不代表后端已激活。
+本实现增加双向 PPE 转发、station 无线出口注册和 `NETIF_F_HW_TC`。
+状态输出 `ppe_flows=experimental`，并提供独立的 `stage=ppe` 计数。只有刷入后
+确认硬件流表、双向计数和 CPU/吞吐变化，才能判断实际是否生效。
 
-## 调度层已实现什么
-
-- 每个实际硬件频段一个 backend，拥有 RX512/TX1024 队列、独立 dummy netdev
-  和 NAPI。共享 IRQ 只处理自己的 bit，不确认另一频段的待处理中断。
-- NAPI 按 RX 预算轮询；完成后重新开 IRQ，并非消耗式检查已经完整到达的
-  描述符链，避免 rearm 窗口丢失唤醒。分片尚未齐全不反复空轮询。
-- TX 通过独立延迟工作调度 NAPI 检查 host 消费索引，即使没有业务 RX 或后续
-  TX 提交，最后一批描述符仍继续检查，每轮最多 64 个。载荷和 skb 还要等待
-  独立的真实 TX-free token 事件，不能仅凭消费索引释放。
-  这是调度正确性原型，尚未验证真实吞吐、延迟和轮询周期的性能。
-- TX 门铃写失败发生在接管 skb 之后，不交还该包，不释放 DMA；记录首个
-  IO/协议错误并尝试屏蔽自身中断，等待上层处理和实际停止确认。持续 MMIO
-  故障时不能保证屏蔽写入成功，更不能据此释放 DMA。
-- pause 与 submit 串行，阻止新的提交；同步 IRQ、NAPI、poll 完成后的 rearm
-  尾部和延迟工作。**pause 不停止硬件 DMA，不释放 ring，也不解除模块引用**。
-  它只同步自身 NPU RX IRQ/NAPI；接入层还须同步厂商 PCI TX-free 事件路径，
-  确保其不再调用 `hg_npu_backend_tx_done()`，再 mark_quiesced/free。
-- `mark_quiesced` 必须在 pause 之后、外部证实 DMA 和 host buffer 读取结束后
-  调用。此 API 本身不验证硬件停止证明。调用方不得用成功应答或软件布尔值
-  替代这个前提。活跃/仅 pause 的 backend 拒绝 free。
-
-## 寄存器角色已经核对
-
-以下均为 NPU regmap 的偏移，**不是可直接给 devmem 使用的物理地址**。
-WLAN 基址为 `0x30d000`；band 为实际硬件频段 0/1。
-
-| 操作 | band0 相对 WLAN 基址 | band1 相对 WLAN 基址 |
-|---|---:|---:|
-| RX 描述符基址（由将来的硬件初始化写） | 0x180 | 0x190 |
-| RX 消费索引，host 写 | 0x18c | 0x19c |
-| TX 描述符基址（由将来的硬件初始化写） | 0x0a0 | 0x0b0 |
-| TX 生产索引，host 写 | 0x0a8 | 0x0b8 |
-| TX 完成消费索引，host 读 | 0x0ac | 0x0bc |
-| RX 中断 mask 寄存器 | 0x034 | 0x038 |
-| 状态/确认寄存器中的所属 bit | 16 | 17 |
-
-共享状态/确认寄存器位于 `0x030`，写 1 清除对应 bit。SDK 与主线 Airoha 对
-CPU/DMA 索引的命名相反，但上述操作角色一致。调度层不写描述符基址和 ring
-size，不代替固件初始化或 WFDMA 所有权切换。
-
-本次也只读核对了运行中的 r10：主 HIF `0001:01:00.0` 的 `airoha,npu`
-phandle 与已绑定的 `npu@1e900000` 一致（值 52），主 HIF 的 `airoha,eth`
-属性存在。NPU 有 15 个中断描述，其中 WLAN RX 两项为 DT GIC SPI 118/119，
-flags=4。**这些不是 Linux IRQ 编号**；接入必须取 `npu->irqs[band]`，不能
-使用 WiFi PCI MSI 的 19/29，也不能直接把 118/119 传给 request_irq。
-实机仍选择通用固件，WLAN NPU IRQ handler 数为 0；新模块尚未加载。
-
-## 如何从厂商驱动接通
-
-接入顺序必须是下面几步；目前尚未实现其中的硬件协议步骤，不能跳过：
-
-1. **先验证固件及停止/复位协议。** 当前运行的是通用 NPU 固件，不能直接
-   调用这个 legacy MT7916 调度层。现有 MT7916 固件的命令 2/13/27 也不能
-   证明停止；代码必须先完成匹配与停止流程才能发布队列地址。
-2. **获取正确 provider。** 从 MT7916 主 HIF 的 PCI device 调用
-   `airoha_npu_get()` 并持有到 backend free 之后。HG5585F 的主 HIF 是 PCIe1
-   `14c3:7906`，现有板级 DTS 已在该节点配置 `airoha,npu` 和 `airoha,eth`。
-   PCIe0 的 `14c3:790a` 是辅助 HIF，不能按枚举顺序把它当主设备，也不应
-   再创建一套独立双频 offload 所有者。
-   新 attach API 可代为获取 NPU/PPE、校验主 HIF、按 npu->dev/regmap/IRQ
-   分配，失败自动回滚，成功持有引用至 free；调用方不额外 put 这些引用。
-   原始 alloc API 的 provider 仍由调用方持有。
-3. **构造两个频段上下文。** 每个 `hg_mtwifi_rx_context` 保留 adapter 和真实
-   `band`，生命周期覆盖 pause/free。receive 回调设为
-   `hg_mtwifi_npu_receive`；是否 `reordered` 必须来自实际固件逐包/协议语义，
-   默认不能为了提速就假定已经完成 BA 重排。
-4. **分配、arm，再初始化硬件。** 调用 `hg_npu_backend_alloc(npu->dev,
-   npu->regmap, npu->irqs[band], band, ...)`，获取 layout。alloc 不触碰硬件。
-   只有协议和频段所有权确认后才 arm；arm 先 pin 内存和模块、注册 IRQ/NAPI，
-   成功后硬件初始化才可发布 layout。接着完成 mailbox、RX/TX ring、PCIe/HIF
-   地址、packet/BA pool 配置与 WFDMA 接管，最后 `hg_npu_backend_run()`。
-   run 的首次 NAPI 轮询会处理开中断前已到达的包。
-5. **按包处理 TX 元数据与所有权。** 在
-   `mtf_write_txp_info_by_host()` / `mtf_write_txp_info_by_wa()` 映射 host DMA、
-   分配 host token **之前**决定路径。必须核对固件生成/重写的 TXP buffer
-   地址及 token，构造适合 NPU 的 76 字节元数据，再调用
-   `hg_npu_backend_submit()`。不能把已有主机 token 所有权的 skb 再交给 NPU，
-   也不能用 SDK 宏全局跳过管理帧和软件路径的完成处理。
-6. **最后接 PPE。** 首先验证 host→NPU TX 和 NPU→vendor RX，以及双频并行、
-   重连、重密钥、复位和关闭。然后才注册 station/WCID 无线出口和 flowtable；
-   开始关闭前先撤销这些流，不得提前发布 `NETIF_F_HW_TC`。
-
-编译依赖也已调整：启用实验选项时先编译 helper，将它的 `Module.symvers`
-经 `KBUILD_EXTRA_SYMBOLS` 交给厂商模块，再编译厂商驱动，便于后续直接引用
-backend 导出函数。选项未设置或显式为 n 时，不传该符号表、不编译 helper；
-仅精确为 y 才编译并打包。后续厂商补丁
-仍必须对这些引用做条件编译，不能让普通固件依赖未安装的实验模块。
-
-特别注意：submit 失败保留 skb **不代表可以直接回退原 PCI data ring**。
-若该 ring 已归 NPU，CPU 与 NPU 同时推进其索引会破坏队列。需先建立独立且
-经过验证的 host slow-path ring，或由驱动进行背压/有界重试；管理/事件帧仍
-保留各自已确认的主机队列。这个问题必须与 TXWI/token 适配一起解决。
-
-当前 mt76 的 MT7992 初始化还会使用命令 32（TX_BUF_CHECK_ADDR）及 HW-RRO
-专用内存布局；旧 SDK 的 SET_WAIT 列表只到命令 29。不能仅补齐同名 reserved
-memory 就照搬 `airoha_npu_wlan_init_reserved_memory()`。
-
-## 生命周期与错误后处理
-
-```mermaid
-stateDiagram-v2
-    [*] --> Allocated: alloc（无 MMIO）
-    Allocated --> Armed: arm（发布硬件地址之前）
-    Armed --> Running: 外部初始化硬件后 run
-    Armed --> Paused: pause
-    Running --> Paused: 撤销流后 pause
-    Paused --> Quiesced: 外部证实硬件停止后 mark_quiesced
-    Quiesced --> [*]: free
-    Allocated --> [*]: free
-```
-
-若在地址发布之后出错，保持 ring 和模块存活；先 pause，再完成已验证的硬件
-停止/复位，然后 mark_quiesced/free。不能把握手超时、IRQ 屏蔽、NAPI disable
-或模块参数关闭当作 DMA 停止。一次 backend 不支持原地恢复和重新 run，重启
-使用全新队列/索引，避免上一代完成事件污染新队列。
-
-锁顺序为 submit → TX → IRQ，RX 消费通知为 RX → IRQ；IRQ 锁内不取 RX/TX
-锁。硬 IRQ 仅屏蔽/确认所属事件并调度 NAPI。regmap 必须是非睡眠 MMIO；
-adapter、provider 与 callback 生命周期由接入层负责。测试尚不证明真实内核
-并发、firmware consumer 发布时序或硬件停止语义正确。
-
-## 已执行的测试
+## 构建
 
 ```sh
-python3 tests/test-mtwifi-npu-backend.py
-python3 tests/test-mtwifi-npu-backend.py \
-  --sdk-directory /path/to/pinned/sdk \
-  --kernel-tree /path/to/linux-6.18.71
-python3 tests/test-mtwifi-npu-rx.py
-python3 tests/test-mtwifi-npu-tx.py
+HG_NPU_TRANSPORT=1 bash build.sh
 ```
 
-组合测试执行实际的三个 C 实现，模拟 Linux 原语和 MMIO，覆盖：跨两个 ring
-的分配回滚、IRQ/模块 pin 失败回滚、双频共享 IRQ、RX 预算/零预算、分片等待、
-rearm 窗口、无 RX 时 TX 完成、非法完成索引、门铃/状态/ACK/重开中断失败，
-以及只有 pause 仍拒绝 free 的规则。可选布局测试直接提取固定 SDK 与实际
-Airoha 内核驱动的宏进行编译比较，不仅比较手写期望值。
+普通 `bash build.sh` 默认 `HG_NPU_TRANSPORT=0`，保留普通 PCI WiFi 路径。
+开关为 1 时，脚本同时选择 helper、匹配 OpenNPU 包和板级 `firmware-name`。
+不会覆盖通用有线 NPU 固件文件。没有匹配固件时，驱动在发布 DMA 地址之前
+退回普通 PCI；发布地址之后失败则隔离设备，要求重启，不能直接回退。
 
-ARM64 Linux 6.18.71 的组合模块编译检查使用准备好的内核头文件，缺少目标
-OpenWrt `Module.symvers`，因此使用 `KBUILD_MODPOST_WARN=1`。这是头文件编译
-检查，不是完整固件构建或可加载性证明；不把生成的 `.ko` 直接刷入路由器。
+RV32 编译器优先使用 `HG_NPU_CROSS_COMPILE` 或 PATH 中的裸机 RISC-V GCC。
+缺少编译器时，脚本在 `dl/hg-rv32` 解包固定 SHA256 的 Debian arm64/amd64
+工具，不需要 root。需要主机已有其运行库和 `dpkg-deb`。选择 RV32 `libgcc`
+时验证 ELF 位宽、字节序和机器类型，避免 GNU multilib 错选 RV64。
 
-TX-free 事件必须按明确的 adapter/token namespace/epoch 分流。不能因为
-release_token 返回 ENOENT 就转交另一条释放路径；重复或过期事件应拒绝并计数，
-防止旧事件释放已经复用的 token。token 的分区、代际与事件长度检查由厂商
-接入层实现，目前没有该调用者。
+OpenNPU 固定源提交为 `7d2e33b7795106561066906ac3e299ab6791ff1b`，全部源文件
+由 `source-sha256.json` 再校验；只从固定 Git archive 或校验通过的导出构建，
+不使用工作树里的旧对象。固件补丁、C 文件、共享 ABI 都纳入包依赖和输出
+manifest。驱动和固件使用同一 ABI 头文件，增量构建也会更新这些输入。
+
+输出安装路径：
+
+- `/lib/firmware/airoha/hg_mt7916_npu_rv32.bin`
+- `/lib/firmware/airoha/hg_mt7916_npu_data.bin`
+- `/usr/share/hg-npu/firmware-build.json`
+
+manifest 的 `full_offload_ready=false` 保留到实机验收完成。共享 NPU 固件也
+承担有线功能，刷机验收应具备串口或现场恢复条件。
+
+## 实现对应关系
+
+| 部分 | 文件 |
+|---|---|
+| 固件身份、epoch、worker ACK、启动/停止 | `experimental/airoha-rx/hg_npu_fw.c`、`experimental/opennpu/files/hg_control.c` |
+| 实际 HIF 探测、启动/关闭、健康检查、异常隔离 | `experimental/vendor/hg_npu_lifecycle.c` |
+| WFDMA 寄存器事务和读回 | `experimental/airoha-rx/hg_npu_wfdma.c` |
+| 软件 token 队列分区、RCU TX-free 分流 | `experimental/vendor/hg_npu_port.c`、补丁 026 |
+| 原厂初始化、发送、RX、删除 station/更新 key 调用点 | 补丁 027 |
+| 私有发送头部、并发 CPU 回退 | 补丁 028 |
+| NPU TX 描述符构建、TXP 地址重写 | `experimental/opennpu/files/hg_tx.c` |
+| 固件 RX 分片整帧预留、跨核心发布顺序 | `hg_rx.c`、固件补丁 002 |
+
+## 协议与所有权
+
+先发已存在的 GET10，必须得到 `0x48470101`，再访问 HG GET11。后者验证
+magic、ABI、型号、boot-ready 和能力位。旧 MT7916 固件的成功应答不能代替
+上述身份检查。SET34 创建递增 epoch；旧 epoch 必须已经停止。SET35 携带
+实际 BAR/ring、TXWI 布局及保留 token 区间；不使用旧固件的空命令 19–23。
+
+三个 WiFi worker 在完整任务之间确认停止。处于停止状态时 ACK 保持稳定；
+重新进入任务前清 ACK、执行 fence 并重读 run。STOP 应答只是接受请求，主机
+继续等本 epoch 的三个 worker ACK，不能仅凭 mailbox 成功释放 DMA。
+
+HG5585 主 HIF 是 PCIe1 的 `14c3:7906`，辅助 HIF 是 PCIe0 的 `14c3:790a`。
+驱动核对实际 BAR 拓扑、ring band tag 和 ring 所属 HIF，不按枚举序号猜地址。
+NPU SRAM 的 PCIe 可见范围为 `0x1e800000..0x1e877fff`；`0x1e900000` 是 CSR，
+不能当 RX ring 地址。NPU IRQ 使用 provider 的 Linux IRQ，不使用 DT SPI 数字。
+
+每频段 host RX512、host TX1024；接管的 radio RX1536。先 arm 和 pin，再发布
+地址，最后启动固件和 NAPI。原厂 PCI RX 跳过已接管的数据 ring，事件 ring
+继续承接 MCU 和 TX-free。不能由 CPU、NPU 同时推进同一个数据 ring。
+
+RX 使用 5600 个独立的 4096-byte coherent 页面和小型地址表，适配 CMA 未启用
+的机器，避免依赖约 22 MiB 连续内存。匹配固件明确将 SET8 参数解释为页面
+地址表。数据保留原始 RMAC，由原厂路径处理 BA 重排及安全状态；不宣称
+NPU 已重排。host ring 发布和内部节点交接加入 RV32 fence，先写完整元数据
+再发布 ready。分片先确认整帧加 guard 都有空间，避免发布半帧后堵死主机。
+
+TX token 分区在 START_UP 之前进行，要求原软件队列未使用：
+
+| 频段 | 软件 token | 主机 NPU TX | PPE 直通 TX |
+|---|---|---|---|
+| 0 | 0–2047 | 2048–3071 | 3072–4095 |
+| 1 | 4096–6143 | 6144–7167 | 7168–8191 |
+
+保留 token 的未知/重复完成始终由 NPU 路径消费，不能因 ENOENT 转到软件
+队列。ID 和载荷复用必须同时等待 host consumer 和真实 MAC TX-free。
+跨 epoch 重启分配全新 host ring；RX ring 不允许原地重新 mark_live。
+
+76-byte 元数据从原厂 TXP 构建逻辑生成，但 NPU 路径不先分配软件 token 或
+映射软件 DMA。NPU 私有副本填 token，固件再重写 TXP 的 buffer 数量、地址
+和长度，支持原厂 PARSE 与 CTXD_COPY 两种描述符格式。不可接管的帧走独立
+CPU ring，不回到 NPU 所有的 TX ring。双频 CPU 回退使用每包私有头部，并和
+原 PCI completion/CTXD flush 共用 writer lock；队列满在 token 分配前返回。
+HG 模式关闭依赖共享头部的软件 A-MSDU，MAC 的聚合配置保持原逻辑。
+独立 CPU ring 的双频硬件行为仍需实机验证。
+
+station 删除和 key 更新前暂停 NPU 新提交、失效 station 模板，并等待固件 PPE
+任务边界 fence ACK、host 队列消费及 radio TX
+描述符取走，再执行原厂操作。该 fence 不依赖 Linux IRQ、mailbox 或 TX-free，
+可用于 BH 关闭的调用点；超时隔离设备，不继续复用旧 WCID 状态。
+
+## PPE 双向路径与边界
+
+`HG_NPU_TRANSPORT=1` 同时构建匹配的 PPE 通道，不需要再设置路由器运行时参数。
+还需原有防火墙 flowtable 硬件卸载配置，TC block 注册通过标准 PPE provider。
+`ndo_fill_forward_path` 只在匹配固件、通道就绪、终端授权且已有有效原厂 TX
+模板时返回无线出口。TC provider 引用保持到全部 netdev 注销，允许关闭时解绑。
+
+WiFi → 有线：原厂驱动先完成安全检查、PN 检查、BA 重排、BSS 转发和 VLAN
+策略，再将合格 Ethernet 帧送到独立 ingress 队列。NPU 复制到自己拥有的 RX
+页面后才确认主机消费，随后 TDMA → PPE。已绑定流跳过 Linux 三层转发；
+**无线接收的链路层处理仍经过 CPU，不是完全零 CPU 的 RX**。
+
+有线 → WiFi：PPE → TDMA RX → NPU 构建原厂 TMAC/TXP → 专属 WFDMA ring。
+使用 768 个独立 coherent 载荷缓冲区、两条 128 描述符队列；真实 TX-free 返回
+前不会复用载荷。WCID、band、BSS、目的 MAC、模板序列及硬件 PN/序号设置均
+需匹配。缓存缺失、优先级不支持或 radio 满则把完整 Ethernet 帧回送原厂
+netdev TX，报文已经完成路由/NAT，不再次进入 IP 路由。
+
+当前支持主 AP `ra0` / `rai0` 的已授权普通客户端、单播 IPv4/IPv6 TCP/UDP、
+不超过 2048 字节的 Ethernet 帧。VLAN、组播、控制帧、分片、IPv6 扩展头、
+非 BE 直通出口、访客/其他 BSS 等走普通路径。保留这些边界避免绕过原厂
+隔离/QoS/终端安全策略。新固件不启用旧版固件的 BA 重排与旧无线 TX token API。
+
+PPE 未命中帧携带真实硬件 hash/reason 回到原 wdev，再调用标准 provider 学习；
+不会从普通 RMAC 帧编造 FOE ID。PPE 接管 TX 额外计入 AP 软件发送统计，
+RX 不重复计数，硬件统计模式也不叠加。
+
+SET36 配置独立 coherent 通道，GET12 查询状态，SET37 分启动、停止新 TDMA RX、
+排空后解除地址三个阶段。PPE IRQ95 归还 RX 页面；未命中回送通过专属前缀和
+跨核队列，避免 core0/core3 同时写 host ring。AN7581 PCIe0 入站窗口使用自身
+MAC + 0x8030，而非旧 SoC 的固定地址；HG 模式不执行未经验证的包级 PCIe 电源门控。
+
+## 关闭与异常
+
+正常关闭先禁止 ingress/新 NPU 提交，并关闭 PPE 无线出口绑定入口、逐项失效
+现有无线目的流表。任何 SRAM mailbox 失效错误都会阻止释放。保留事件 IRQ，
+排空真实 TX-free、PPE 返回页面和 ingress，停止 TDMA 并清除地址，再等待 worker
+停止。之后 pause/synchronize NPU IRQ/NAPI、停止 radio DMA、清掉被接管的
+BASE/COUNT。命令和 CPU slow ring 仍供原厂正常关闭使用。最后释放原 PCI IRQ、
+排空 tasklet、撤销 RCU route，再 mark_quiesced/free。
+
+任何发布后不确定状态均保留分配和模块引用、清 PCI bus master，并阻止再次
+打开。隔离时也不释放原厂 token/ring 内存。异常 SER 复位不能绕过该状态；
+需要重新启动设备。健康检查只在进程上下文查询匹配固件和缓存错误，正常
+情况下不周期打印日志。HG_BW 等 WiFi 调试仍默认关闭。
+
+## 验证
+
+```sh
+python3 tests/test-mtwifi-npu-rx.py
+python3 tests/test-mtwifi-npu-tx.py
+python3 tests/test-mtwifi-npu-backend.py
+python3 tests/test-mtwifi-npu-fw-handshake.py
+python3 tests/test-mtwifi-npu-wfdma.py
+python3 tests/test-mtwifi-npu-route.py
+python3 tests/test-mtwifi-npu-lifecycle.py
+python3 tests/test-mtwifi-opennpu-tx.py
+python3 tests/test-mtwifi-opennpu-rx.py
+python3 tests/test-mtwifi-ppe-packet.py
+python3 tests/test-mtwifi-npu-ppe.py
+python3 tests/test-mtwifi-opennpu-ppe.py
+python3 tests/test-airoha-ppe-wlan-gate.py
+python3 tests/test-mtwifi-npu-cpu-fallback.py /path/to/vendor.tar.xz
+python3 tests/test-mtwifi-v3-txfree.py /path/to/vendor.tar.xz
+```
+
+测试执行实际 C 实现，使用模拟 Linux/MMIO/provider；包含 ASan/UBSan、双线程
+CPU 回退、完整分片空位、部分地址发布失败、STOP/idle 超时和隔离不释放。
+头文件模块编译缺目标 OpenWrt `Module.symvers`，使用 `KBUILD_MODPOST_WARN=1`；
+生成的 `.ko` 不能据此直接加载。RV32 固件构建验证不代表芯片上协议已通过。
+
+实机验收需覆盖双频 RX/TX 计数增长、吞吐与 CPU、管理帧、重连/重密钥、
+大包/分片、关闭/重开和异常复位；还需确认有线 PPE/PON 不受共享固件影响。
+在完成这些项目之前，不能标记完整硬件卸载可用。

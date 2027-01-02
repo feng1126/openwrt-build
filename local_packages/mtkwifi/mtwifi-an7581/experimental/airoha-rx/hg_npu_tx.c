@@ -258,6 +258,23 @@ out:
 }
 EXPORT_SYMBOL_GPL(hg_npu_tx_complete);
 
+bool hg_npu_tx_token_pending(struct hg_npu_tx *tx, u32 token)
+{
+	u32 i;
+	bool pending = false;
+
+	spin_lock_bh(&tx->lock);
+	for (i = 0; i < tx->count; i++) {
+		if (tx->slots[i].skb && tx->slots[i].token == token) {
+			pending = true;
+			break;
+		}
+	}
+	spin_unlock_bh(&tx->lock);
+	return pending;
+}
+EXPORT_SYMBOL_GPL(hg_npu_tx_token_pending);
+
 int hg_npu_tx_release_token(struct hg_npu_tx *tx, u32 token)
 {
 	u32 i;

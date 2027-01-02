@@ -2,6 +2,11 @@ name: Build HG5585F CU mtwifi trial
 
 on:
   workflow_dispatch:
+    inputs:
+      npu_transport:
+        description: Build experimental matched NPU/PPE wireless firmware
+        type: boolean
+        default: false
   push:
     branches:
       - hg5585f-cu-mtwifi-trial
@@ -39,6 +44,8 @@ jobs:
           restore-keys: |
             hg5585f-cu-dl-${{ runner.os }}-
       - name: Build mtwifi firmware
+        env:
+          HG_NPU_TRANSPORT: ${{ inputs.npu_transport && '1' || '0' }}
         run: bash build.sh
       - name: Upload firmware and build logs
         if: always()

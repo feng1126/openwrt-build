@@ -11,6 +11,7 @@ jobs=${HG_JOBS:-$(nproc)}
 download_jobs=${HG_DOWNLOAD_JOBS:-16}
 update_feeds=${HG_UPDATE_FEEDS:-auto}
 clean_build=${HG_CLEAN:-0}
+npu_transport=${HG_NPU_TRANSPORT:-0}
 domestic_mirrors=${HG_DOMESTIC_MIRRORS:-$([[ ${GITHUB_ACTIONS:-} == true ]] && echo 0 || echo 1)}
 github_download_proxy=${HG_GITHUB_DOWNLOAD_PROXY:-$([[ ${GITHUB_ACTIONS:-} == true ]] && echo 0 || echo https://ghproxy.net)}
 # Standard proxy variables are inherited by Git, curl and OpenWrt downloaders.
@@ -31,6 +32,7 @@ fi
 echo "Using existing OpenWrt checkout: $work @ $(git -C "$work" rev-parse --short HEAD)"
 case "$update_feeds" in auto|0|1) ;; *) echo 'HG_UPDATE_FEEDS must be auto, 0 or 1' >&2; exit 1 ;; esac
 case "$clean_build" in 0|1) ;; *) echo 'HG_CLEAN must be 0 or 1' >&2; exit 1 ;; esac
+case "$npu_transport" in 0|1) ;; *) echo 'HG_NPU_TRANSPORT must be 0 or 1' >&2; exit 1 ;; esac
 mkdir -p "$work/logs" "$work/.hg-build-cache"
 # Source preparation and build outputs must not be shared by concurrent runs.
 build_lock="$work/.hg-build-cache/build.lock"
@@ -159,7 +161,7 @@ uci set firewall.wan_luci.family='ipv4'
 uci set firewall.wan_luci.target='ACCEPT'
 uci commit firewall
 EOF
-for pkg in luci-app-airoha-npu airoha-en7581-mt7916-npu-firmware luci-app-wechatpush wrtbwmon luci-app-socat luci-app-zerotier luci-app-natmapt natmapt luci-app-adguardhome; do
+for pkg in luci-app-airoha-npu airoha-en7581-mt7916-npu-firmware airoha-hg-mt7916-npu-firmware luci-app-wechatpush wrtbwmon luci-app-socat luci-app-zerotier luci-app-natmapt natmapt luci-app-adguardhome; do
   sync_custom_package "$repo/local_packages/$pkg"
 done
 for pkg in mtwifi-an7581 wifi-dats datconf mtwifi-cfg luci-app-mtwifi-cfg; do
@@ -230,6 +232,21 @@ CONFIG_CCACHE=y
 CONFIG_AUTOREBUILD=y
 # CONFIG_AUTOREMOVE is not set
 EOF
+if [[ "$npu_transport" == 1 ]]; then
+  echo 'Building experimental matched HG NPU RX/TX/PPE firmware and driver (hardware validation pending).'
+  HG_NPU_CROSS_COMPILE=$(python3 "$repo/scripts/hg-rv32-toolchain.py" --cache "$work/dl/hg-rv32")
+  export HG_NPU_CROSS_COMPILE
+  python3 "$repo/scripts/configure-hg-npu.py" "$work"
+  cat >> .config <<'EOF'
+CONFIG_PACKAGE_airoha-hg-mt7916-npu-firmware=y
+CONFIG_MTWIFI_AIROHA_NPU_RX_TRANSPORT=y
+EOF
+else
+  cat >> .config <<'EOF'
+# CONFIG_PACKAGE_airoha-hg-mt7916-npu-firmware is not set
+# CONFIG_MTWIFI_AIROHA_NPU_RX_TRANSPORT is not set
+EOF
+fi
 echo "Generating configuration (log: $work/logs/defconfig.log)"
 make defconfig > "$work/logs/defconfig.log" 2>&1
 grep -qx 'CONFIG_TARGET_airoha_an7581_DEVICE_fiberhome_hg5585f-cu=y' .config

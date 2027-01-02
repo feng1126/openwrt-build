@@ -1,6 +1,7 @@
 """Exercise read-only detection against distinct board/firmware/IRQ states."""
 from pathlib import Path
 import os
+import re
 import subprocess
 import tempfile
 
@@ -55,6 +56,16 @@ with tempfile.TemporaryDirectory() as directory:
     assert d['wlan_npu_irq_handlers'] == '2'
     assert d['result'] == 'not_verified'  # IRQ registration is not forwarding evidence.
     assert d['memory_regions'] == 'binary,pkt,tx-pkt,tx-bufid,ba'
+    # Use the actual request_irq name, not a made-up dotted name. Shared
+    # IRQ lines may have comma-separated action names and count only once.
+    backend = script.parents[1] / 'local_packages/mtkwifi/mtwifi-an7581/experimental/airoha-rx/hg_npu_backend.c'
+    name = re.search(r'IRQF_SHARED, "([^"]+)"', backend.read_text())[1]
+    irq.write_text('31: 100 0 GIC airoha-npu-mbox\n'
+                   f'45: 123 0 GIC {name}\n'
+                   f'46: 32 0 GIC unrelated, {name}\n'
+                   '47: 9 0 GIC mt7915-npu-rx\n'
+                   '48: 4 0 GIC not-hg-mtwifi-npu\n')
+    assert run()['wlan_npu_irq_handlers'] == '3'
     (dt / 'compatible').write_bytes(b'other,board\0')
     assert run(2)['result'] == 'unsupported_board'
 

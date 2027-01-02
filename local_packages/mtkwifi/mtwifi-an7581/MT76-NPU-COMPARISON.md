@@ -76,22 +76,22 @@ data 0e742e7bef0d8f4c1537d7c17de9b601274e42b18660dfde6deba81ac395c761
 `unverified_mt7916_datapath`，不再将它归为未知文件，也不把 stop ABI 存在
 当成 MT7916 兼容性证明；两类结果都保持 `full_offload_ready=false`。
 
-## 尚需完成与验证
+## MT7916 参考与本次接入
 
-仍需验证支持 MT7916 的微码/协议组合，补齐 MT7916 WFDMA、TXP/token 分区、
-事件完成和可靠停止，然后才在 adapter 生命周期中调用现有 provider/调度层。
-CPU 与 NPU 不得同时推进同一 ring；拒绝后的背压或独立 slow path 需一起设计。
-这些数据面通过验收后，才发布 PPE 无线出口。
+参考固定到 [mt76 MT7915/MT7916 RX 分支](https://github.com/Sirherobrine23/mt76/blob/7e8c58b523fb4403520b5d15f93bc5a2ddc75e8a/mt7915/npu.c)
+及 [OpenNPU 源码](https://sirherobrine23.com.br/airoha/OpenNPU/src/commit/7d2e33b7795106561066906ac3e299ab6791ff1b)。
+前者只提供 RX，入口限定 EN7523 PCIe 控制器，且缺排空 ABI 时保留已发布 DMA；
+不能直接套到 HG5585 的 AN7581。后者原始 AN7581/MT7916 配置没有 NPU WiFi TX，
+命令 2 对此平台也未提供可验证 STOP。这次通过源码补丁新增 HG 私有握手、
+页面表、TX 配置和任务边界停止，没有把旧成功应答当作实现。
 
-本次未将 MT7916 伪装成 MT7992/MT7996，未切换共享 NPU 固件，未宣称完整
-硬件加速修复。组合测试使用真实 C 实现与模拟 Linux/MMIO 原语；ARM64 检查
-缺目标 OpenWrt `Module.symvers`，用 `KBUILD_MODPOST_WARN=1`，不是完整固件或
-实机可加载性验证。
+当前新增的原厂调用者、WFDMA 接管、token 分区、匹配固件、CPU 回退与关闭
+流程见 [NPU-BACKEND.md](NPU-BACKEND.md)。默认普通构建保持 PCI 路径；
+`HG_NPU_TRANSPORT=1 bash build.sh` 选择整套实验接入。
 
-```sh
-python3 tests/test-mtwifi-npu-backend.py
-python3 tests/test-mt7916-npu-firmware.py
-python3 tests/test-mt7916-npu-firmware.py \
-  --generic-code /path/to/en7581_npu_rv32.bin \
-  --generic-data /path/to/en7581_npu_data.bin
-```
+这些改动补齐 transport 的代码路径，**实机和完整目标固件构建仍待验收**。
+PPE 无线出口、真实 hash/reason 流表学习及 HW_TC 已接入实验路径；详见 NPU-BACKEND.md。
+无线 RX 保留原厂安全和 BA，之后通过 NPU/TDMA 进入 PPE；反向直接到 WFDMA。
+当前仍需完整目标固件构建及实机验收，不从普通 PCI RX 伪造 FOE 索引。
+新固件继续报告 `full_offload_ready=false`，不能将源码编译或模拟测试解释为
+硬件转发验证。未知二进制也不会仅因文件名匹配而被固件检查器判为兼容。

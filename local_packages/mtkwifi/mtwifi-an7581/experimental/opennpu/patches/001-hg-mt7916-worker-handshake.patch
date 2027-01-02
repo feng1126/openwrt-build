@@ -1,0 +1,350 @@
+diff --git a/Kconfig b/Kconfig
+index b2b17cb..3defd71 100644
+--- a/Kconfig
++++ b/Kconfig
+@@ -86,6 +86,11 @@ config EN7523_RX
+   bool
+   default y if EN7523 && KITE
+ 
++config HG_MT7916_TRANSPORT
++  bool "Experimental HG AN7581/MT7916 transport ABI"
++  depends on AN7581 && MT7916
++  default n
++
+ config RX_PROFILE
+   bool "Sample EN7523 RX stage timings (adds overhead)"
+   depends on EN7523_RX
+diff --git a/Makefile b/Makefile
+index dd5a6fd..defce1b 100644
+--- a/Makefile
++++ b/Makefile
+@@ -75,12 +75,16 @@ SIZE := $(CROSS_COMPILE)size
+ ARCH := -march=$(if $(filter EN7523,$(SOC)),rv32im,rv32imc)_zicsr_zifencei -mabi=ilp32
+ GITREV ?= $(shell git describe --always --dirty --abbrev=7 2>/dev/null || echo unknown)
+ CPPFLAGS := -Iincludes -D$(SOC) -D$(WIFI) -DNPU_WIFI_NAME='"$(WIFI)"' -DNPU_GIT_REV='"$(GITREV)"'
++ifeq ($(CONFIG_HG_MT7916_TRANSPORT),y)
++CPPFLAGS += -DHG_MT7916_TRANSPORT
++endif
+ CFLAGS := $(ARCH) -std=gnu11 -Os -ffreestanding -fno-builtin -nostdlib \
+  -ffunction-sections -fdata-sections -fno-strict-aliasing -Wall -Wextra \
+  -Wno-unused-function -Wno-unused-parameter -Wno-unused-variable -Werror=implicit-function-declaration
+ ifeq ($(CONFIG_DEBUG),y)
+ CFLAGS += -g3
+ endif
++LIBGCC ?= $(shell $(CC) $(ARCH) -print-libgcc-file-name)
+ LDFLAGS := -m elf32lriscv -nostdlib --gc-sections --relax --print-memory-usage
+ lower = $(shell printf '%s' '$(1)' | tr '[:upper:]' '[:lower:]')
+ PREFIX := $(call lower,$(SOC))$(if $(filter NOWIFI,$(WIFI)),,_$(call lower,$(WIFI)))_npu
+@@ -117,7 +121,7 @@ $(BUILD)/crt0.o: $(LINKER)/crt0.S $(FLAGS)
+ $(BUILD)/link.ld: $(LINKER)/linker.ld $(FLAGS) $(wildcard includes/soc/*/global.h includes/soc/global.h)
+ 	$(CC) $(CPPFLAGS) $(ARCH) -E -P -x c $< -o $@
+ $(ELF): $(OBJS) $(BUILD)/link.ld
+-	$(LD) $(LDFLAGS) -T $(BUILD)/link.ld -Map=$(BUILD)/firmware.map -o $@ $(OBJS) $(shell $(CC) $(ARCH) -print-libgcc-file-name)
++	$(LD) $(LDFLAGS) -T $(BUILD)/link.ld -Map=$(BUILD)/firmware.map -o $@ $(OBJS) $(LIBGCC)
+ 	$(SIZE) $@
+ $(OUTPUT)/$(PREFIX)_rv32.bin: $(ELF) FORCE
+ 	@mkdir -p "$(@D)"
+diff --git a/includes/wifi/wifi.h b/includes/wifi/wifi.h
+index 3938c74..d726657 100644
+--- a/includes/wifi/wifi.h
++++ b/includes/wifi/wifi.h
+@@ -25,6 +25,24 @@ static inline int wifi_model_is_kite(u32 model)
+ 	       model == AIROHA_NPU_WLAN_MT7916;
+ }
+ 
++#ifdef HG_MT7916_TRANSPORT
++#include "wifi/hg_gate.h"
++void hg_wifi_worker_poll(void);
++void hg_wifi_boot_ready(void);
++void hg_wifi_tx_reset(void);
++u32 hg_wifi_tx_ready(void);
++void hg_wifi_tx_poll(u32 band);
++int hg_wifi_tx_configure(u32 *msg, u32 bytes, u32 epoch, u32 running);
++int hg_wifi_mail_tx(u32 *msg, u32 bytes);
++int hg_wifi_mail_pool(u32 *msg);
++int hg_wifi_mail_set(u32 *msg, u32 bytes);
++int hg_wifi_mail_get(u32 *msg, u32 bytes);
++int hg_wifi_start_stop(u32 *msg);
++#define WIFI_WORKER_POLL() do { hg_wifi_worker_poll(); npu_dbg_poll(); } while (0)
++#else
++#define WIFI_WORKER_POLL() npu_dbg_poll()
++#endif
++
+ /* ================================================================
+  * Hardware
+  * ================================================================ */
+@@ -131,7 +149,7 @@ int __attribute__((noinline)) tdma_tx_submit(u32 token, u32 pkt_len,
+  * ================================================================ */
+ 
+ extern volatile u8 hostadpt_tx_ring_ready;
+-#ifdef EN7523
++#if defined(EN7523) || defined(HG_MT7916_TRANSPORT)
+ int hostadpt_rx_init(u32 band);
+ void hostadpt_rx_stop(u32 band);
+ int hostadpt_rx_ready(u32 band);
+@@ -217,7 +235,10 @@ static inline void wifi_cnt_inc(u32 band, u32 off)
+ /* NPU view of a buffer in the host packet buffer */
+ static NPU_INLINE u32 wifi_pkt_va(u32 buf_id)
+ {
+-#ifdef EN7523
++#ifdef HG_MT7916_TRANSPORT
++	u32 table = (wifi_pkt_buf_addr & 0x3fffffffU) | NPU_ADDR_MASK;
++	return (REG32(table + buf_id * 4) & 0x3fffffffU) | NPU_ADDR_MASK;
++#elif defined(EN7523)
+ 	/* The EN7523 RV32 accesses host packet DRAM through its physical
+ 	 * 0x8xxxxxxx address, like the v1 WiFi RX and MBQ0 paths.  The
+ 	 * AN75xx 0x4xxxxxxx alias is not the EN7523 packet view. */
+@@ -231,8 +252,13 @@ static NPU_INLINE u32 wifi_pkt_va(u32 buf_id)
+ /* bus address of a buffer, for the WiFi DMA and the host adaptor */
+ static NPU_INLINE u32 wifi_pkt_dma(u32 buf_id)
+ {
++#ifdef HG_MT7916_TRANSPORT
++	u32 table = (wifi_pkt_buf_addr & 0x3fffffffU) | NPU_ADDR_MASK;
++	return REG32(table + buf_id * 4);
++#else
+ 	return (((buf_id << 12) + wifi_pkt_buf_addr) & 0x3FFFFFFF) |
+ 	       0x80000000;
++#endif
+ }
+ 
+ /* 64-bit counter kept as a lo/hi pair */
+diff --git a/src/drivers/host.c b/src/drivers/host.c
+index c6893ff..d272bce 100644
+--- a/src/drivers/host.c
++++ b/src/drivers/host.c
+@@ -22,7 +22,7 @@ static u32 hostadpt_tx_ring_base;
+ volatile u8 hostadpt_tx_ring_ready;
+ static u32 hostadpt_rx_ring_base;
+ 
+-#ifdef EN7523
++#if defined(EN7523) || defined(HG_MT7916_TRANSPORT)
+ /* Bits 0/1: MT7915 host RX rings initialized by SET_WAIT_NPU_INIT_DONE.
+  * The host adaptor raises WLAN IRQ 35/36 when its DMA producer index moves. */
+ static volatile u32 en7523_hostadpt_ready;
+@@ -50,6 +50,10 @@ int hostadpt_rx_init(u32 band)
+ 	    dma_idx >= count || cpu_idx >= count)
+ 		return -1;
+ 
++#ifdef HG_MT7916_TRANSPORT
++	/* AN7581 RV32 alias of the coherent host allocations. */
++	base = (base & 0x3fffffffu) | NPU_ADDR_MASK;
++#endif
+ 	if (band)
+ 		hostadpt_rx_ring_base = base;
+ 	else
+@@ -163,7 +167,7 @@ static int host_ring_submit_inner(u32 buf_addr, u16 pkt_len, u32 band,
+ {
+ 	u32 idx, check_idx, ring_base, desc_addr;
+ 
+-#ifdef EN7523
++#if defined(EN7523) || defined(HG_MT7916_TRANSPORT)
+ 	if (!hostadpt_rx_ready(band))
+ 		return -1;
+ #endif
+diff --git a/src/main.c b/src/main.c
+index 02c51fb..2fb9e72 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -7,6 +7,9 @@
+  */
+ 
+ #include "npu/internal.h"
++#ifdef HG_MT7916_TRANSPORT
++#include "wifi/wifi.h"
++#endif
+ #ifdef OPENNPU_EN7523_RX
+ #include "npu/datapath.h"
+ #endif
+@@ -267,6 +270,9 @@ static void __attribute__((noinline)) core0_main(void)
+ #else
+ 	npu_bridge_buf_init();
+ 	printf("%s\n", "core0_main");
++#ifdef HG_MT7916_TRANSPORT
++	hg_wifi_boot_ready();
++#endif
+ #endif
+ }
+ 
+diff --git a/src/wifi/control.c b/src/wifi/control.c
+index e86d11c..11ba223 100644
+--- a/src/wifi/control.c
++++ b/src/wifi/control.c
+@@ -38,7 +38,11 @@ void dbg_cnt_isr(int src)
+ 
+ int wifi_mail_get_npu_version(u32 *msg)
+ {
++#ifdef HG_MT7916_TRANSPORT
++	msg[2] = HG_FW_VERSION;
++#else
+ 	msg[2] = NPU_VERSION_CODE(NPU_VERSION_MAJOR, NPU_VERSION_MINOR, NPU_VERSION_PATCH);
++#endif
+ 	return NPU_MBOX_SUCCESS;
+ }
+ 
+@@ -82,6 +86,14 @@ int wifi_mail_dispatch(u32 base, u32 cnt)
+ #endif
+ 
+ 	func_type = (msg[0] >> 4) & 0xF;
++#ifdef HG_MT7916_TRANSPORT
++	if (func_type == NPU_OP_SET && msg[1] == 34)
++		return hg_wifi_mail_set(msg, cnt);
++	if (func_type == NPU_OP_SET && msg[1] == 35)
++		return hg_wifi_mail_tx(msg, cnt);
++	if (func_type == NPU_OP_GET && msg[1] == 11)
++		return hg_wifi_mail_get(msg, cnt);
++#endif
+ #ifdef EN7523
+ 	/* v1 ABI: these commands consume more than the 3-word header.
+ 	 * Validate before passing the buffer to handlers. */
+@@ -133,7 +145,11 @@ static void kite_node_drain_loop(void)
+ {
+ 	npu_dbg_loop(NDBG_TAG('K', 'N', 'O', 'D'));
+ 	do {
+-		npu_dbg_poll();
++		WIFI_WORKER_POLL();
++#ifdef HG_MT7916_TRANSPORT
++		hg_wifi_tx_poll(0);
++		hg_wifi_tx_poll(1);
++#endif
+ 		if (rxd_5g_init_done != 0) {
+ #ifdef EN7523
+ 			if (en7523_wifi_run[AIROHA_WLAN_BAND_5G] && hostadpt_rx_ready(AIROHA_WLAN_BAND_5G)) {
+@@ -215,7 +231,7 @@ void core0_wifi_init_wrapper(void)
+ #endif
+ 	eagle_init_done = 1;
+ #endif
+-#ifdef EN7523
++#if defined(EN7523) || defined(HG_MT7916_TRANSPORT)
+ 	/* Host RX DMA pointers are programmed after the early version query.
+ 	 * Never block hart 0 here: it must remain available for mailbox IRQs. */
+ 	printf("EN7523: host adaptor deferred until host rings are ready\n");
+diff --git a/src/wifi/init.c b/src/wifi/init.c
+index 1da8d7f..6d83120 100644
+--- a/src/wifi/init.c
++++ b/src/wifi/init.c
+@@ -35,8 +35,12 @@ void __attribute__((noinline)) npu_set_pcie_base(u32 addr, u32 band)
+ /* point one rx descriptor at a fresh buffer id */
+ static void wifi_rxd_set_buf(u32 desc, u32 buf_id)
+ {
++#ifdef HG_MT7916_TRANSPORT
++	*(u32 *)desc = wifi_pkt_dma(buf_id);
++#else
+ 	*(u32 *)desc = (((buf_id << 12) + wifi_pkt_buf_addr) & 0x3FFFFFFF) |
+ 		       0x80000000;
++#endif
+ #ifdef EN7523
+ 	/* A fresh 16-byte WFDMA RXD must have DDONE clear.  The Kite
+ 	 * poller interprets bit 31 of word 1 as a completed frame; keeping
+diff --git a/src/wifi/kite.c b/src/wifi/kite.c
+index 0293a54..3c483dc 100644
+--- a/src/wifi/kite.c
++++ b/src/wifi/kite.c
+@@ -243,7 +243,9 @@ int wifi_mail_set_desc(u32 *msg)
+ 
+ int wifi_mail_set_init_done(u32 *msg)
+ {
+-#ifdef EN7523
++#ifdef HG_MT7916_TRANSPORT
++	return hg_wifi_start_stop(msg);
++#elif defined(EN7523)
+ 	u32 band = msg[0] & 15u, enable = msg[2];
+ 	printf("%s runner for band %d\n", enable ? "enable" : "disable", band);
+ 
+@@ -307,8 +309,12 @@ int wifi_mail_set_dram_ba_node(u32 *msg)
+ 
+ int wifi_mail_set_pkt_buf(u32 *msg)
+ {
++#ifdef HG_MT7916_TRANSPORT
++	return hg_wifi_mail_pool(msg);
++#else
+ 	npu_set_pkt_buf_addr(msg[2]);
+ 	return 1;
++#endif
+ }
+ 
+ int wifi_mail_set_test_noba(u32 *msg)
+diff --git a/src/wifi/rx.c b/src/wifi/rx.c
+index fedaf97..a9d9474 100644
+--- a/src/wifi/rx.c
++++ b/src/wifi/rx.c
+@@ -186,6 +186,9 @@ static s32 kite_classify(s32 buf_id, u32 len, u32 band)
+ 	 * Return the RXD to the existing raw host forwarding fallback.
+ 	 * Linux then performs BA reorder for the NPU queues.
+ 	 */
++#ifdef HG_MT7916_TRANSPORT
++	return buf_id;
++#endif
+ 	if (wifi_no_ba_test != 0)
+ 		return buf_id;
+ 
+@@ -404,6 +407,9 @@ static NPU_HOT s32 kite_classify(s32 buf_id, u32 len, u32 band)
+ 	/* No-BA: leave the BA engine bypassed, but preserve the normal
+ 	 * unclassified RXD -> host adaptor path for all received frames.
+ 	 */
++#ifdef HG_MT7916_TRANSPORT
++	return buf_id;
++#endif
+ 	if (wifi_no_ba_test != 0)
+ 		return buf_id;
+ 
+@@ -539,7 +545,11 @@ static u32 kite_rx_multi(u32 band, u32 idx, u32 len, u32 count)
+ 				}
+ 			}
+ 			tbl[idx] = id;
++#ifdef HG_MT7916_TRANSPORT
++			*(u32 *)desc = wifi_pkt_dma(id);
++#else
+ 			*(u32 *)desc = wifi_pkt_va(id);
++#endif
+ 			*(u16 *)(desc + 6) = (*(u16 *)(desc + 6) & 0x4000) |
+ 					     KITE_RX_BUF_LEN;
+ 			n--;
+@@ -838,14 +848,14 @@ NPU_HOT void __attribute__((noreturn)) kite_core1_loop(void)
+ {
+ 	npu_dbg_loop(NDBG_TAG('K', 'R', 'X', '1'));
+ 	while (1) {
+-		npu_dbg_poll();
++		WIFI_WORKER_POLL();
+ #if MAX_CORE_NUM > 2
+ 		if (kite_rx_5g_ready())
+ 			goto rx_5g;
+ 		/* leaves only on a mode change: each pass is a main loop pass */
+ 		while (kite_rx_2g_ready() &&
+ 		       kite_dbdc_model(kite_driver_model())) {
+-			npu_dbg_poll();
++			WIFI_WORKER_POLL();
+ 			NPU_PROF1(NP_KRX2G, rxd_2g_cpu_idx, kite_rx_2g());
+ 			if (kite_rx_5g_ready()) {
+ rx_5g:
+@@ -871,7 +881,7 @@ static void kite_core2_rx_2g(void)
+ 
+ 	/* leaves only on a mode change: each pass is a main loop pass */
+ 	do {
+-		npu_dbg_poll();
++		WIFI_WORKER_POLL();
+ 		if (kite_rx_2g_ready() && model == AIROHA_NPU_WLAN_MT7915) {
+ 			NPU_PROF1(NP_KRX2G, rxd_2g_cpu_idx, kite_rx_2g());
+ 			model = kite_driver_model();
+@@ -893,11 +903,11 @@ static void __attribute__((noreturn)) kite_pipeline_worker(void)
+ 
+ 	printf("[NPU1]  %s...\n", "npu_offload_5G_2");
+ 	while (!kite_rx_5g_ready())
+-		npu_dbg_poll();
++		WIFI_WORKER_POLL();
+ 
+ 	npu_dbg_loop(NDBG_TAG('K', 'P', 'I', 'P'));
+ 	while (1) {
+-		npu_dbg_poll();
++		WIFI_WORKER_POLL();
+ 		if (!kite_rx_5g_ready())
+ 			continue;
+ 		slot = (volatile u32 *)(wifi_pipeline_base + ridx * 8);
+@@ -933,7 +943,7 @@ void __attribute__((noreturn)) kite_core2_loop(void)
+ {
+ 	npu_dbg_loop(NDBG_TAG('K', 'R', 'X', '2'));
+ 	while (!(kite_fast_flag() & 1)) {
+-		npu_dbg_poll();
++		WIFI_WORKER_POLL();
+ 		kite_core2_rx_2g();
+ 	}
+ 	kite_pipeline_worker();

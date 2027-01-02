@@ -1,0 +1,362 @@
+--- a/mt_wifi/embedded/include/rtmp.h
++++ b/mt_wifi/embedded/include/rtmp.h
+@@ -7701,6 +7701,7 @@
+ #ifdef HG_AIROHA_NPU_BACKEND
+ 	void __rcu *hg_npu_route;
+ 	void *hg_npu_port;
++	char hg_npu_reason[40];
+ 	UINT32 hg_npu_sw_end[2], hg_npu_sw_count[2];
+ 	UINT32 hg_npu_sw_array[2], hg_npu_sw_high[2];
+ #endif
+--- a/mt_wifi/embedded/include/rt_config.h
++++ b/mt_wifi/embedded/include/rt_config.h
+@@ -76,6 +76,7 @@
+ #include "fp_qm.h"
+ #include "qm.h"
+ #include "rtmp.h"
++#include "hg_npu_vendor.h"
+ #include "security/sec.h"
+ #include "chlist.h"
+ #include "spectrum.h"
+--- a/mt_wifi/embedded/include/hg_npu_vendor.h
++++ b/mt_wifi/embedded/include/hg_npu_vendor.h
+@@ -1,9 +1,40 @@
+ /* SPDX-License-Identifier: GPL-2.0-only */
+ #ifndef HG_NPU_VENDOR_H
+ #define HG_NPU_VENDOR_H
++#ifdef HG_AIROHA_NPU_BACKEND
+ #include <linux/rcupdate.h>
+ struct hg_npu_route;
+ int hg_mtwifi_npu_bind_tx_route(void *adapter, struct hg_npu_route *route);
+ int hg_mtwifi_npu_unbind_tx_route(void *adapter, struct hg_npu_route *route);
+ int hg_mtwifi_npu_route_tx_complete(void *adapter, unsigned int token);
++int hg_mtwifi_npu_preflight(void *adapter);
++int hg_mtwifi_npu_prepare(void *adapter);
++int hg_mtwifi_npu_start(void *adapter);
++int hg_mtwifi_npu_quiesce(void *adapter);
++int hg_mtwifi_npu_release(void *adapter);
++bool hg_mtwifi_npu_owns_rx(void *adapter, unsigned int resource);
++unsigned int hg_mtwifi_npu_cpu_resource(void *adapter, unsigned int resource);
++int hg_mtwifi_npu_reset_guard(void *adapter);
++int hg_mtwifi_npu_peer_fence(void *adapter);
++void hg_mtwifi_npu_peer_unfence(void *adapter);
++bool hg_mtwifi_npu_can_tx(void *adapter, void *block);
++int hg_mtwifi_npu_submit(void *adapter, void *block);
++int hg_mtwifi_npu_build_txp(void *adapter, void *buffer, void *block);
++void hg_mtwifi_npu_status(void *adapter);
++#else
++#define hg_mtwifi_npu_preflight(adapter) 0
++#define hg_mtwifi_npu_prepare(adapter) 0
++#define hg_mtwifi_npu_start(adapter) 0
++#define hg_mtwifi_npu_quiesce(adapter) 0
++#define hg_mtwifi_npu_release(adapter) 0
++#define hg_mtwifi_npu_owns_rx(adapter, resource) false
++#define hg_mtwifi_npu_cpu_resource(adapter, resource) (resource)
++#define hg_mtwifi_npu_reset_guard(adapter) 0
++#define hg_mtwifi_npu_peer_fence(adapter) 0
++#define hg_mtwifi_npu_peer_unfence(adapter) ((void)0)
++#define hg_mtwifi_npu_can_tx(adapter, block) false
++#define hg_mtwifi_npu_submit(adapter, block) (-1)
++#define hg_mtwifi_npu_build_txp(adapter, buffer, block) (-1)
++#define hg_mtwifi_npu_status(adapter) ((void)0)
+ #endif
++#endif
+--- a/mt_wifi_ap/Makefile
++++ b/mt_wifi_ap/Makefile
+@@ -3039,7 +3039,8 @@
+ 
+ ifeq ($(CONFIG_HG_AIROHA_NPU),y)
+ ccflags-y += -DHG_AIROHA_NPU_BACKEND
+-$(DRV_NAME)-objs += $(SRC_EMBEDDED_DIR)/common/hg_npu_port.o
++$(DRV_NAME)-objs += $(SRC_EMBEDDED_DIR)/common/hg_npu_port.o \
++                   $(SRC_EMBEDDED_DIR)/common/hg_npu_lifecycle.o
+ endif
+ 
+ MODULE_FLAGS=$(ccflags-y)
+--- a/mt_wifi/embedded/common/rtmp_init.c
++++ b/mt_wifi/embedded/common/rtmp_init.c
+@@ -329,6 +329,9 @@
+ 	if (status != NDIS_STATUS_SUCCESS)
+ 		goto err;
+ 
++	status = hg_mtwifi_npu_prepare(pAd);
++	if (status) goto err;
++
+ #ifdef WLAN_SKB_RECYCLE
+ 	skb_queue_head_init(&pAd->rx0_recycle);
+ #endif /* WLAN_SKB_RECYCLE */
+@@ -341,8 +344,12 @@
+ {
+ 
+ 	WLAN_HOOK_CALL(WLAN_HOOK_HIF_EXIT, pAd, NULL);
++	hg_mtwifi_npu_quiesce(pAd);
++	hif_free_irq(pAd->hdev_ctrl);
+ 	hif_reset_task_group(pAd->hdev_ctrl);
+-	hif_free_irq(pAd->hdev_ctrl);
++	/* Uncertain DMA keeps pools and token records pinned until reboot. */
++	if (hg_mtwifi_npu_release(pAd))
++		return -EBUSY;
+ 	hif_reset_txrx_mem(pAd->hdev_ctrl);
+ #ifdef CUT_THROUGH
+ 	if (IS_ASIC_CAP(pAd, fASIC_CAP_CT)) {
+--- a/mt_wifi/embedded/common/rtmp_init_inf.c
++++ b/mt_wifi/embedded/common/rtmp_init_inf.c
+@@ -291,12 +291,15 @@
+ /*
+ *
+ */
+-static void mt_sys_ready(struct _RTMP_ADAPTER *ad)
+-{
++static int mt_sys_ready(struct _RTMP_ADAPTER *ad)
++{
++	int ret = hg_mtwifi_npu_start(ad);
++	if (ret) return ret;
+ 	/* Now Enable RxTx*/
+ 	chip_interrupt_enable(ad);
+ 	RTMPEnableRxTx(ad);
+ 	RTMP_SET_FLAG(ad, fRTMP_ADAPTER_START_UP);
++	return 0;
+ }
+ 
+ #ifdef CONFIG_WLAN_SERVICE
+@@ -484,6 +487,7 @@
+ 
+ 	if (!pAd)
+ 		return FALSE;
++	if (hg_mtwifi_npu_preflight(pAd)) return FALSE;
+ 	pObj = (POS_COOKIE)pAd->OS_Cookie;
+ 	MTWF_DBG(pAd, DBG_CAT_INIT, DBG_SUBCAT_ALL, DBG_LVL_INFO, "\x1b[1;33m [mt_wifi_init] Test - pObj->ioctl_if = %d, pObj->ioctl_if_type = %d \x1b[m \n", pObj->ioctl_if, pObj->ioctl_if_type);
+ #ifdef CONFIG_AP_SUPPORT
+@@ -637,7 +641,8 @@
+ #endif
+ #endif
+ 	/*SW prepare done, enable system ready*/
+-	mt_sys_ready(pAd);
++	if (mt_sys_ready(pAd))
++		goto err3;
+ #ifdef DYNAMIC_VGA_SUPPORT
+ 
+ 	if (pAd->CommonCfg.lna_vga_ctl.bDyncVgaEnable)
+@@ -936,6 +941,8 @@
+ 	BOOLEAN	InWOW = FALSE;
+ 	PSTA_ADMIN_CONFIG pStaCfg = NULL;
+ #endif /* CONFIG_STA_SUPPORT */
++	/* Drain before HALT, MCU restart, IRQ masking or station teardown. */
++	hg_mtwifi_npu_quiesce(pAd);
+ 	prCtl = &pAd->MCUCtrl;
+ #ifdef CONFIG_STA_SUPPORT
+ #ifdef COEX_SUPPORT
+--- a/mt_wifi/embedded/common/hif_pci.c
++++ b/mt_wifi/embedded/common/hif_pci.c
+@@ -3558,9 +3558,10 @@
+ 	unsigned int i;
+ 
+ 	(void)arg;
++	if (ad) hg_mtwifi_npu_status(ad);
+ 	if (!ad || !ad->hdev_ctrl)
+ 		return FALSE;
+-	pr_info("HG_NPU stage=status abi=%s offload=disabled reason=no_backend_handoff counter_scope=module submitted=%lld dropped=%lld debug=%u\n",
++	pr_info("HG_NPU stage=status abi=%s offload=disabled reason=see_transport_status counter_scope=module submitted=%lld dropped=%lld debug=%u\n",
+ 		hg_npu_diag_abi, (long long)atomic64_read(&hg_npu_bridge_submitted),
+ 		(long long)atomic64_read(&hg_npu_bridge_dropped), READ_ONCE(hg_npu_debug));
+ 	if (!RTMP_TEST_FLAG(ad, fRTMP_ADAPTER_START_UP) ||
+@@ -3672,6 +3673,8 @@
+ 	struct tp_debug *tp_dbg = &pAd->tr_ctl.tp_dbg;
+ #endif
+ 
++	if (hg_mtwifi_npu_owns_rx(pAd, resource_idx)) return FALSE;
++
+ 	RxProcessed = RxPending = 0;
+ 
+ 	RTMP_SEM_LOCK(lock);
+@@ -3770,6 +3773,8 @@
+ #ifdef CONFIG_TP_DBG
+ 	struct tp_debug *tp_dbg = &pAd->tr_ctl.tp_dbg;
+ #endif
++
++	if (hg_mtwifi_npu_owns_rx(pAd, resource_idx)) return FALSE;
+ 
+ 	RxProcessed = RxPending = 0;
+ 
+@@ -6001,8 +6006,12 @@
+ static UCHAR *pci_get_tx_buf(void *hdev_ctrl, struct _TX_BLK *tx_blk, UCHAR resource_idx, UCHAR frame_type)
+ {
+ 	struct _PCI_HIF_T *hif = hc_get_hif_ctrl(hdev_ctrl);
+-	struct hif_pci_tx_ring *tx_ring = pci_get_tx_ring_by_ridx(hif, resource_idx);
+-	USHORT tx_cpu_idx = tx_ring->TxCpuIdx;
++	struct hif_pci_tx_ring *tx_ring;
++	USHORT tx_cpu_idx;
++	resource_idx = hg_mtwifi_npu_cpu_resource(hc_get_hdev_privdata(hdev_ctrl), resource_idx);
++	tx_blk->resource_idx = resource_idx;
++	tx_ring = pci_get_tx_ring_by_ridx(hif, resource_idx);
++	tx_cpu_idx = tx_ring->TxCpuIdx;
+ 	UINT32 offset = 0;
+ 
+ 	if (frame_type != TX_FRAG_FRAME) {
+--- a/mt_wifi/embedded/common/cmm_mac_pci.c
++++ b/mt_wifi/embedded/common/cmm_mac_pci.c
+@@ -296,6 +296,12 @@
+ 			(tx_blk->amsdu_state == TX_AMSDU_ID_LAST))
+ 			asic_write_tmac_info(pAd, &tx_blk->HeaderBuf[0], tx_blk);
+ 
++#ifdef HG_AIROHA_NPU_BACKEND
++		if (hg_mtwifi_npu_can_tx(pAd, tx_blk) &&
++		    hg_mtwifi_npu_build_txp(pAd, &tx_blk->HeaderBuf[cap->tx_hw_hdr_len], tx_blk) == NDIS_STATUS_SUCCESS &&
++		    !hg_mtwifi_npu_submit(pAd, tx_blk))
++			return NDIS_STATUS_SUCCESS;
++#endif
+ 		ret = asic_write_txp_info(pAd, &tx_blk->HeaderBuf[cap->tx_hw_hdr_len], tx_blk);
+ 
+ 		if (ret != NDIS_STATUS_SUCCESS)
+--- a/mt_wifi/mac/mt_fmac.c
++++ b/mt_wifi/mac/mt_fmac.c
+@@ -2181,7 +2181,7 @@
+ 	return NDIS_STATUS_SUCCESS;
+ }
+ 
+-INT32 mtf_write_txp_info_by_wa(RTMP_ADAPTER *pAd, UCHAR *buf, TX_BLK *pTxBlk)
++static INT32 mtf_write_txp_info_by_wa_mode(RTMP_ADAPTER *pAd, UCHAR *buf, TX_BLK *pTxBlk, BOOLEAN hg_npu)
+ {
+ 	CR4_TXP_MSDU_INFO *cr4_txp_msdu_info = (CR4_TXP_MSDU_INFO *)buf;
+ 	PKT_TOKEN_CB *cb = hc_get_ct_cb(pAd->hdev_ctrl);
+@@ -2194,7 +2194,7 @@
+ 
+ #if defined(VOW_SUPPORT) && defined(VOW_DVT)
+ 	/* check queue status */
+-	if (pAd->vow_dvt_en) {
++	if (!hg_npu && pAd->vow_dvt_en) {
+ 		if (pTxBlk->TxFrameType == TX_LEGACY_FRAME) {
+ 			if ((!RTMP_GET_PACKET_MGMT_PKT(pTxBlk->pPacket)) &&
+ 				(!RTMP_GET_PACKET_HIGH_PRIO(pTxBlk->pPacket))) {
+@@ -2228,7 +2228,8 @@
+ 	}
+ #endif
+ 
+-	dma_addr = PCI_MAP_SINGLE(pAd, pTxBlk, 0, 1, RTMP_PCI_DMA_TODEVICE);
++	if (!hg_npu)
++		dma_addr = PCI_MAP_SINGLE(pAd, pTxBlk, 0, 1, RTMP_PCI_DMA_TODEVICE);
+ 	pl_cnt = pTxBlk->SrcBufLen / MAX_TXP_LEN;
+ 	if ((pTxBlk->SrcBufLen % MAX_TXP_LEN) != 0)
+ 		pl_cnt++;
+@@ -2247,7 +2248,9 @@
+ 
+ 	RTMP_SET_BAND_IDX(pTxBlk->pPacket, band_idx);
+ 
+-	if (RTMP_GET_PACKET_MGMT_PKT(pTxBlk->pPacket)) {
++	if (hg_npu) {
++		token = 0; /* Assigned by the NPU private allocator, never token_tx_enq. */
++	} else if (RTMP_GET_PACKET_MGMT_PKT(pTxBlk->pPacket)) {
+ 		cr4_txp_msdu_info->type_and_flags |= CT_INFO_MGN_FRAME;
+ 		token = token_tx_enq(pAd, que, pTxBlk->pPacket, TOKEN_TX_MGT, pTxBlk->Wcid,
+ 					cr4_txp_msdu_info->buf_ptr[0], GET_OS_PKT_LEN(pTxBlk->pPacket));
+@@ -2256,8 +2259,10 @@
+ 					cr4_txp_msdu_info->buf_ptr[0], GET_OS_PKT_LEN(pTxBlk->pPacket));
+ 	}
+ 
+-	MEM_DBG_PKT_RECORD(pTxBlk->pPacket, 1<<5);
+-	MEM_DBG_PKT_RECORD(pTxBlk->pPacket, token<<18);
++	if (!hg_npu) {
++		MEM_DBG_PKT_RECORD(pTxBlk->pPacket, 1<<5);
++		MEM_DBG_PKT_RECORD(pTxBlk->pPacket, token<<18);
++	}
+ 
+ #if defined(APCLI_SUPPORT) || defined(CONFIG_STA_SUPPORT)
+ 	if (pTxBlk->pMacEntry && IS_ENTRY_PEER_AP(pTxBlk->pMacEntry)) {
+@@ -2307,7 +2312,7 @@
+ 	}
+ 
+ #if defined(VOW_SUPPORT) && defined(VOW_DVT)
+-	if (pAd->vow_dvt_en) {
++	if (!hg_npu && pAd->vow_dvt_en) {
+ 		if (pAd->vow_sta_ack[pTxBlk->Wcid]) {
+ 			cr4_txp_msdu_info->type_and_flags |= CT_INFO_PTK_NO_ACK;
+ 			WCID_SET_H_L(cr4_txp_msdu_info->reserved, cr4_txp_msdu_info->rept_wds_wcid, pTxBlk->Wcid);
+@@ -2339,7 +2344,7 @@
+ #endif /*DSCP_PRI_SUPPORT*/
+ 	pTxBlk->txp_len = sizeof(CR4_TXP_MSDU_INFO);
+ 
+-	if (cr4_txp_msdu_info->type_and_flags == 0) {
++	if (!hg_npu && cr4_txp_msdu_info->type_and_flags == 0) {
+ #ifdef WFDMA_WED_COMPATIBLE
+ 		if (pAd->CommonCfg.whnat_en)
+ 			pTxBlk->dbdc_band = band_idx;
+@@ -2352,7 +2357,7 @@
+ 	cr4_txp_msdu_info->type_and_flags |= cpu2le16(CT_INFO_PKT_FR_HOST);
+ 
+ #if defined(VOW_SUPPORT) && defined(VOW_DVT)
+-	if ((pTxBlk->Wcid != 0) && (pAd->vow_dvt_en)) {
++	if (!hg_npu && (pTxBlk->Wcid != 0) && (pAd->vow_dvt_en)) {
+ 		if ((!RTMP_GET_PACKET_MGMT_PKT(pTxBlk->pPacket)) &&
+ 		    (!RTMP_GET_PACKET_HIGH_PRIO(pTxBlk->pPacket))) {
+ 			pAd->vow_queue_map[token][0] = pTxBlk->Wcid;
+@@ -2368,6 +2373,17 @@
+ 
+ 	return NDIS_STATUS_SUCCESS;
+ }
++
++INT32 mtf_write_txp_info_by_wa(RTMP_ADAPTER *pAd, UCHAR *buf, TX_BLK *pTxBlk)
++{
++	return mtf_write_txp_info_by_wa_mode(pAd, buf, pTxBlk, FALSE);
++}
++#ifdef HG_AIROHA_NPU_BACKEND
++int hg_mtwifi_npu_build_txp(void *adapter, void *buffer, void *block)
++{
++	return mtf_write_txp_info_by_wa_mode(adapter, buffer, block, TRUE);
++}
++#endif
+ 
+ VOID mtf_dump_wtbl_base_info(RTMP_ADAPTER *pAd)
+ {
+--- a/mt_wifi/hw_ctrl/cmm_chip.c
++++ b/mt_wifi/hw_ctrl/cmm_chip.c
+@@ -754,6 +754,7 @@
+ 
+ BOOLEAN chip_reset_hif_dma(RTMP_ADAPTER *pAd)
+ {
++	if (hg_mtwifi_npu_reset_guard(pAd)) return FALSE;
+ 	struct _RTMP_CHIP_OP *ops = hc_get_chip_ops(pAd->hdev_ctrl);
+ 
+ 	if (ops->hif_reset_dma)
+--- a/mt_wifi/hw_ctrl/cmm_asic.c
++++ b/mt_wifi/hw_ctrl/cmm_asic.c
+@@ -1650,10 +1650,12 @@
+ {
+ 	struct _RTMP_ARCH_OP *arch_ops = hc_get_arch_ops(pAd->hdev_ctrl);
+ 
++	if (hg_mtwifi_npu_peer_fence(pAd)) return;
+ 	if (arch_ops->archAddRemoveKeyTab)
+-		return arch_ops->archAddRemoveKeyTab(pAd, pInfo);
+-
+-	AsicNotSupportFunc(pAd, __func__);
++		arch_ops->archAddRemoveKeyTab(pAd, pInfo);
++	else
++		AsicNotSupportFunc(pAd, __func__);
++	hg_mtwifi_npu_peer_unfence(pAd);
+ }
+ 
+ 
+--- a/mt_wifi/embedded/mgmt/mgmt_entrytb.c
++++ b/mt_wifi/embedded/mgmt/mgmt_entrytb.c
+@@ -1833,7 +1833,7 @@
+ 
+ #endif
+ 
+-BOOLEAN MacTableDeleteEntry(RTMP_ADAPTER *pAd, USHORT wcid, UCHAR *pAddr)
++static BOOLEAN hg_MacTableDeleteEntry(RTMP_ADAPTER *pAd, USHORT wcid, UCHAR *pAddr)
+ {
+ 	MAC_TABLE_ENTRY *pEntry = NULL;
+ 	STA_TR_ENTRY *tr_entry;
+@@ -3494,3 +3494,13 @@
+ }
+ 
+ 
++
++/* Fence outside the original station locks and cover every early return. */
++BOOLEAN MacTableDeleteEntry(RTMP_ADAPTER *pAd, USHORT wcid, UCHAR *pAddr)
++{
++	BOOLEAN ret;
++	if (hg_mtwifi_npu_peer_fence(pAd)) return FALSE;
++	ret = hg_MacTableDeleteEntry(pAd, wcid, pAddr);
++	hg_mtwifi_npu_peer_unfence(pAd);
++	return ret;
++}

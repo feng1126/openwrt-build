@@ -3,12 +3,13 @@ include $(INCLUDE_DIR)/kernel.mk
 
 PKG_NAME:=mtwifi-an7581
 PKG_VERSION:=7.6.7.3
-PKG_RELEASE:=11
+PKG_RELEASE:=14
 PKG_SOURCE:=mt79xx_20250408-705eb4.tar.xz
 PKG_SOURCE_URL:=https://raw.githubusercontent.com/hanwckf/immortalwrt-mt798x/refs/heads/openwrt-21.02/dl
 PKG_HASH:=b029d7b43c498193092dc6a3c857361c8835ce34bb306561c550ac0539784a78
 PKG_BUILD_DIR:=$(KERNEL_BUILD_DIR)/$(PKG_NAME)
 PKG_CONFIG_DEPENDS:=CONFIG_MTWIFI_AIROHA_NPU_RX_TRANSPORT
+PKG_FILE_DEPENDS:=$(CURDIR)/experimental
 
 include $(INCLUDE_DIR)/package.mk
 
@@ -24,15 +25,14 @@ endef
 define KernelPackage/mtwifi-an7581/config
 	config MTWIFI_AIROHA_NPU_RX_TRANSPORT
 		bool "Build experimental Airoha NPU RX/TX host transport"
+		default y if PACKAGE_airoha-hg-mt7916-npu-firmware
 		default n
 		help
-		  Compile the standalone RX/TX DMA host transports. The MTWiFi receive
-		  bridge is supplied by the main driver independently of this option.
-		  The helper includes an explicit IRQ/NAPI scheduler, but no driver
-		  attaches it. It does not implement firmware handshake, queue takeover,
-		  vendor TX token integration or PPE flow offload, and
-		  does not enable acceleration.
-		  The helper is not autoloaded. Keep disabled for normal firmware.
+		  Build the matched HG MT7916 RX/TX transport, firmware handshake,
+		  exclusive WFDMA takeover, private token routing and stop lifecycle.
+		  Requires the matching HG OpenNPU firmware selected in the board DTS.
+		  Generic or legacy firmware keeps ordinary PCI mode. Includes primary
+		  AP PPE flow learning and wireless egress. Hardware validation pending.
 endef
 
 define KernelPackage/mtwifi-an7581/description
@@ -49,6 +49,7 @@ MTWIFI_MAKE_OPTS = \
 	$(KERNEL_MAKE_FLAGS) \
 	M="$(PKG_BUILD_DIR)/mt_wifi_ap" \
 	$(if $(filter y,$(CONFIG_MTWIFI_AIROHA_NPU_RX_TRANSPORT)),KBUILD_EXTRA_SYMBOLS="$(PKG_BUILD_DIR)/hg_airoha_rx/Module.symvers") \
+	$(if $(filter y,$(CONFIG_MTWIFI_AIROHA_NPU_RX_TRANSPORT)),CONFIG_HG_AIROHA_NPU=y) \
 	KCFLAGS="-Wno-error -Wno-error=implicit-function-declaration -Wno-error=int-conversion -Wno-error=incompatible-pointer-types" \
 	CONFIG_SUPPORT_OPENWRT=y \
 	CONFIG_WLAN_HOOK=n \
@@ -118,7 +119,8 @@ define Build/Prepare
 	mkdir -p $(PKG_BUILD_DIR)
 	tar -xJf $(DL_DIR)/$(PKG_SOURCE) -C $(PKG_BUILD_DIR)
 	$(Build/Patch)
-	$(if $(filter y,$(CONFIG_MTWIFI_AIROHA_NPU_RX_TRANSPORT)),mkdir -p $(PKG_BUILD_DIR)/hg_airoha_rx; $(CP) ./experimental/airoha-rx/Makefile ./experimental/airoha-rx/hg_npu_rx.c ./experimental/airoha-rx/hg_npu_rx.h ./experimental/airoha-rx/hg_npu_rx_wire.h ./experimental/airoha-rx/hg_npu_tx.c ./experimental/airoha-rx/hg_npu_tx.h ./experimental/airoha-rx/hg_npu_backend.c ./experimental/airoha-rx/hg_npu_backend.h $(PKG_BUILD_DIR)/hg_airoha_rx/)
+	$(if $(filter y,$(CONFIG_MTWIFI_AIROHA_NPU_RX_TRANSPORT)),mkdir -p $(PKG_BUILD_DIR)/hg_airoha_rx; $(CP) ./experimental/airoha-rx/Makefile ./experimental/airoha-rx/*.c ./experimental/airoha-rx/*.h $(PKG_BUILD_DIR)/hg_airoha_rx/)
+	$(if $(filter y,$(CONFIG_MTWIFI_AIROHA_NPU_RX_TRANSPORT)),mkdir -p $(PKG_BUILD_DIR)/mt_wifi/embedded/include/hg_airoha; $(CP) ./experimental/airoha-rx/*.h $(PKG_BUILD_DIR)/mt_wifi/embedded/include/hg_airoha/; $(CP) ./experimental/vendor/*.c $(PKG_BUILD_DIR)/mt_wifi/embedded/common/)
 endef
 
 define Build/Compile

@@ -22,7 +22,7 @@ struct hg_npu_rx {
 	struct hg_npu_rx_callbacks callbacks;
 	void *priv;
 	u32 count, capacity, tail;
-	bool live;
+	bool live, started;
 	bool discarding;
 	spinlock_t lock;
 	struct hg_npu_rx_stats stats;
@@ -102,11 +102,16 @@ int hg_npu_rx_mark_live(struct hg_npu_rx *rx)
 	spin_lock_bh(&rx->lock);
 	if (rx->live)
 		ret = -EALREADY;
+	/* Quiescence does not reset indices, pending DONE or scatter state.
+	 * Reusing this layout would expose packets from the previous DMA epoch. */
+	else if (rx->started)
+		ret = -EBUSY;
 	else if (!try_module_get(THIS_MODULE))
 		ret = -ENODEV;
 	else {
 		dma_wmb();
 		rx->live = true;
+		rx->started = true;
 	}
 	spin_unlock_bh(&rx->lock);
 	return ret;

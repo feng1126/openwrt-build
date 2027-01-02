@@ -188,7 +188,7 @@ with tempfile.TemporaryDirectory() as directory:
     assert 'static bool hg_bw_beacon_debug;' in he
     assert 'if (READ_ONCE(hg_bw_beacon_debug) &&' in he
     code = root / 'test.c'
-    code.write_text(stub + wire + bridge + ba + ordinary + harness)
+    code.write_text(stub + wire + (includes / "hg_npu_vendor.h").read_text() + bridge + ba + ordinary + harness)
     binary = root / 'test'
     subprocess.run([os.environ.get('CC', 'cc'), '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-missing-field-initializers',
                     '-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-g',

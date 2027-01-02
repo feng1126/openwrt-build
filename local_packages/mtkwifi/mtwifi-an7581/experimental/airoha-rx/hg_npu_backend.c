@@ -39,6 +39,7 @@ struct hg_npu_backend {
 	void *priv;
 	u32 band;
 	int irq, io_error;
+	u32 route_refs;
 	bool armed, running, paused, quiesced;
 	/* IRQ/NAPI rearm share irq_lock; no queue locks may be taken under it.
 	 * submit_lock gates TX against pause; order: submit -> TX -> IRQ. */
@@ -408,6 +409,57 @@ int hg_npu_backend_tx_done(struct hg_npu_backend *b, u32 token)
 }
 EXPORT_SYMBOL_GPL(hg_npu_backend_tx_done);
 
+bool hg_npu_backend_token_pending(struct hg_npu_backend *b, u32 token)
+{
+	return hg_npu_tx_token_pending(b->tx, token);
+}
+EXPORT_SYMBOL_GPL(hg_npu_backend_token_pending);
+
+int hg_npu_backend_host_tx_empty(struct hg_npu_backend *b)
+{
+	unsigned long flags;
+	u32 producer, consumer;
+	int ret;
+
+	spin_lock_irqsave(&b->irq_lock, flags);
+	ret = b->io_error;
+	if (!ret && (!b->armed || b->quiesced))
+		ret = -ESHUTDOWN;
+	if (!ret)
+		ret = regmap_read(b->registers,
+			HG_NPU_TX_REG(b->band) + HG_NPU_PRODUCER, &producer);
+	if (!ret)
+		ret = regmap_read(b->registers,
+			HG_NPU_TX_REG(b->band) + HG_NPU_CONSUMER, &consumer);
+	if (!ret && (producer >= 1024 || consumer >= 1024))
+		ret = -EPROTO;
+	if (ret && ret != -ESHUTDOWN)
+		hg_npu_backend_fail(b, ret);
+	if (!ret)
+		ret = producer == consumer;
+	spin_unlock_irqrestore(&b->irq_lock, flags);
+	return ret;
+}
+EXPORT_SYMBOL_GPL(hg_npu_backend_host_tx_empty);
+
+int hg_npu_backend_pin_route(struct hg_npu_backend *b)
+{
+	if (!b || b->quiesced)
+		return -ESHUTDOWN;
+	if (b->route_refs == ~0U)
+		return -EOVERFLOW;
+	b->route_refs++;
+	return 0;
+}
+EXPORT_SYMBOL_GPL(hg_npu_backend_pin_route);
+
+void hg_npu_backend_unpin_route(struct hg_npu_backend *b)
+{
+	if (b->route_refs)
+		b->route_refs--;
+}
+EXPORT_SYMBOL_GPL(hg_npu_backend_unpin_route);
+
 int hg_npu_backend_pause(struct hg_npu_backend *b)
 {
 	unsigned long flags;
@@ -469,6 +521,8 @@ int hg_npu_backend_free(struct hg_npu_backend *b)
 
 	if (!b)
 		return 0;
+	if (b->route_refs)
+		return -EBUSY;
 	if (b->armed && (!b->paused || !b->quiesced))
 		return -EBUSY;
 	armed = b->armed;

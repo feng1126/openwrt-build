@@ -1,0 +1,64 @@
+--- a/mt_wifi/embedded/include/rtmp.h
++++ b/mt_wifi/embedded/include/rtmp.h
+@@ -7698,6 +7698,12 @@
+ 	The miniport adapter structure
+ */
+ struct _RTMP_ADAPTER {
++#ifdef HG_AIROHA_NPU_BACKEND
++	void __rcu *hg_npu_route;
++	void *hg_npu_port;
++	UINT32 hg_npu_sw_end[2], hg_npu_sw_count[2];
++	UINT32 hg_npu_sw_array[2], hg_npu_sw_high[2];
++#endif
+ 	UINT8 PeerApccfs1;
+ 	VOID *OS_Cookie;	/* save specific structure relative to OS */
+ 	PNET_DEV net_dev;
+--- a/mt_wifi/mac/mt_fmac.c
++++ b/mt_wifi/mac/mt_fmac.c
+@@ -16,6 +16,9 @@
+ */
+ 
+ #include "rt_config.h"
++#ifdef HG_AIROHA_NPU_BACKEND
++#include "hg_npu_vendor.h"
++#endif
+ #include "mac/mac_mt/fmac/mt_fmac.h"
+ 
+ #ifndef MT7915_MT7916_COEXIST_COMPATIBLE
+@@ -3647,6 +3650,10 @@
+ 			if (token_id == 0x7fff)
+ 				continue;
+ 			loop++;
++#ifdef HG_AIROHA_NPU_BACKEND
++			if (hg_mtwifi_npu_route_tx_complete(pAd, token_id))
++				continue;
++#endif
+ 			que = token_tx_get_queue_by_token_id(cb, token_id);
+ 			que->total_back_cnt++;
+ 
+--- a/mt_wifi_ap/Makefile
++++ b/mt_wifi_ap/Makefile
+@@ -3037,6 +3037,11 @@
+ ccflags-y += -DDFS_SLAVE_SUPPORT
+ endif
+ 
++ifeq ($(CONFIG_HG_AIROHA_NPU),y)
++ccflags-y += -DHG_AIROHA_NPU_BACKEND
++$(DRV_NAME)-objs += $(SRC_EMBEDDED_DIR)/common/hg_npu_port.o
++endif
++
+ MODULE_FLAGS=$(ccflags-y)
+ export MODULE_FLAGS
+ obj-m+=$(SRC_EMBEDDED_DIR)/plug_in/
+--- /dev/null
++++ b/mt_wifi/embedded/include/hg_npu_vendor.h
+@@ -0,0 +1,9 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef HG_NPU_VENDOR_H
++#define HG_NPU_VENDOR_H
++#include <linux/rcupdate.h>
++struct hg_npu_route;
++int hg_mtwifi_npu_bind_tx_route(void *adapter, struct hg_npu_route *route);
++int hg_mtwifi_npu_unbind_tx_route(void *adapter, struct hg_npu_route *route);
++int hg_mtwifi_npu_route_tx_complete(void *adapter, unsigned int token);
++#endif

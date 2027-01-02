@@ -13,6 +13,8 @@ status() {
 	printf 'diagnostic_version=1\n'
 	sh "$preflight"
 	printf 'driver_diag_abi=%s\n' "$(read_value "$root/sys/module/mt_wifi/parameters/hg_npu_diag_abi")"
+	printf 'driver_transport_enable=%s\n' "$(read_value "$root/sys/module/mt_wifi/parameters/hg_npu_enable")"
+	printf 'driver_transport_poisoned=%s\n' "$(read_value "$root/sys/module/mt_wifi/parameters/hg_npu_poisoned")"
 	printf 'driver_drop_debug=%s\n' "$(read_value "$root/sys/module/mt_wifi/parameters/hg_npu_debug")"
 	printf 'driver_rx_debug=%s\n' "$(read_value "$root/sys/module/mt_wifi/parameters/hg_rx_debug")"
 	printf 'driver_beacon_debug=%s\n' "$(read_value "$root/sys/module/mt_wifi/parameters/hg_bw_beacon_debug")"
@@ -20,7 +22,7 @@ status() {
 	printf 'driver_mlme_debug=%s\n' "$(read_value "$root/sys/module/mt_wifi/parameters/hg_mlme_debug")"
 	printf 'runtime_kernel=%s\n' "$(read_value "$root/proc/sys/kernel/osrelease")"
 	# Hash installed files; these hashes do not prove which bytes are running.
-	for name in en7581_npu_rv32.bin en7581_npu_data.bin en7581_MT7916_npu_rv32.bin en7581_MT7916_npu_data.bin; do
+	for name in en7581_npu_rv32.bin en7581_npu_data.bin en7581_MT7916_npu_rv32.bin en7581_MT7916_npu_data.bin hg_mt7916_npu_rv32.bin hg_mt7916_npu_data.bin; do
 		file="$root/lib/firmware/airoha/$name"
 		if [ -r "$file" ]; then
 			printf 'installed_firmware_sha256.%s=%s\n' "$name" "$(sha256sum "$file" | awk '{ print $1 }')"
@@ -47,7 +49,7 @@ sample() {
 		awk '/NET_RX:|NET_TX:/ { gsub(/^[ \t]+/, ""); print "softirq." $0 }' "$root/proc/softirqs"
 	fi
 	if [ -r "$root/proc/interrupts" ]; then
-		awk '/airoha.*npu|npu.*airoha|mt76-npu\.|mtwifi-npu\.|mt7915|mt7916|mt_wifi/ { gsub(/^[ \t]+/, ""); print "irq." $0 }' "$root/proc/interrupts"
+		awk '/airoha.*npu|npu.*airoha|mt76-npu\.|mtwifi-npu\.|hg-mtwifi-npu|mt7915|mt7916|mt_wifi/ { gsub(/^[ \t]+/, ""); print "irq." $0 }' "$root/proc/interrupts"
 	fi
 }
 
@@ -78,7 +80,7 @@ case "${1:-status}" in
 	--driver)
 		[ "$#" -eq 1 ] || exit 2
 		abi=$(read_value "$root/sys/module/mt_wifi/parameters/hg_npu_diag_abi")
-		case "$abi" in rx-bridge-v1-no-dma-handoff*) ;; *)
+		case "$abi" in rx-bridge-v1-no-dma-handoff*|hg-rx-tx-transport-v1*) ;; *)
 			printf 'driver_snapshot=unavailable reason=diagnostic_driver_not_running\n'
 			exit 2 ;;
 		esac

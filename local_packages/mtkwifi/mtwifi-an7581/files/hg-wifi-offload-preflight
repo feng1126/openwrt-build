@@ -52,10 +52,17 @@ else
 	printf 'mt7916_firmware_installed=no\n'
 fi
 
+if [ -f "$root/lib/firmware/airoha/hg_mt7916_npu_rv32.bin" ] &&
+   [ -f "$root/lib/firmware/airoha/hg_mt7916_npu_data.bin" ]; then
+	printf 'hg_transport_firmware_installed=yes\n'
+else
+	printf 'hg_transport_firmware_installed=no\n'
+fi
+
 # Count claimed WLAN IRQ handlers, not generic NPU mailbox/watchdog IRQs.
 irqs=0
 if [ -r "$root/proc/interrupts" ]; then
-	irqs=$(awk '/mt76-npu\.|mtwifi-npu\./ { n++ } END { print n+0 }' "$root/proc/interrupts")
+	irqs=$(awk '/(^|[ \t,])(hg-mtwifi-npu|mt7915-npu-rx|mt76-npu\.[0-9]+|mtwifi-npu\.[0-9]+)([ \t,]|$)/ { n++ } END { print n+0 }' "$root/proc/interrupts")
 fi
 printf 'wlan_npu_irq_handlers=%s\n' "$irqs"
 printf 'result=not_verified\n'

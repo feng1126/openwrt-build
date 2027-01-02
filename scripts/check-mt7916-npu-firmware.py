@@ -75,6 +75,9 @@ def inspect(code: bytes, data: bytes) -> dict:
     # SET_WAIT dispatch table in the companion data image. Check the command
     # mapping before attributing instruction bytes to a particular command.
     expected_handlers = {2: 0x84009FA0, 13: 0x8400A31A,
+                         19: 0x8400A072, 20: 0x8400A03C,
+                         21: 0x84009FDE, 22: 0x84009FC8,
+                         23: 0x84009FB6,
                          24: 0x8400A088, 27: 0x8400A124}
     for command, handler in expected_handlers.items():
         assert struct.unpack_from('<I', data, 0x108 + 4 * command)[0] == handler
@@ -108,6 +111,23 @@ def inspect(code: bytes, data: bytes) -> dict:
         '411122c42a84084106c63d89eff02f8108c4b2402244054541018280')
     assert code[0x93D4:0x93DA] == bytes.fromhex('014541018280')
 
+    # SDK TX setup requests reach five consecutive c.ret stubs. ACK=1 is
+    # not evidence that a TX ring, buffer pool or TX-free ring was installed.
+    # This limitation is independent of the missing stop/drain protocol.
+    tx_handlers = {
+        19: (0xA072, 0x9786, '0c4108454111bd8906c6eff0aff0b240054541018280'),
+        20: (0xA03C, 0x9788,
+             '10411445411122c497d50000938585232a843d8a17d5000013054537'
+             '06c6ef90afe00c400844bd89eff04ff2b2402244054541018280'),
+        21: (0x9FDE, 0x978A, '0c4108454111bd8906c6eff02ffab240054541018280'),
+        22: (0x9FC8, 0x978C, '0c4108454111bd8906c6eff0affbb240054541018280'),
+        23: (0x9FB6, 0x978E, '0845411106c6eff02ffdb240054541018280'),
+    }
+    for handler, callee, expected in tx_handlers.values():
+        expected = bytes.fromhex(expected)
+        assert code[handler:handler + len(expected)] == expected
+        assert code[callee:callee + 2] == bytes.fromhex('8280')
+
     result.update({
         'status': 'blocked_unverified_quiescence',
         'checks': {
@@ -128,8 +148,16 @@ def inspect(code: bytes, data: bytes) -> dict:
                 'get_command': 0, 'get_handler': '0xa396', 'get_callee': '0x93b4',
                 'effect': 'SET24 unsupported; GET0 returns zero without validating a stop',
             },
+            'legacy_host_tx_setup': {
+                'implemented': False,
+                'commands': {
+                    str(command): {'handler': hex(handler), 'callee': hex(callee)}
+                    for command, (handler, callee, _) in tx_handlers.items()
+                },
+                'effect': 'TX ring, descriptor, buffer, TX-done and packet-pool setup call empty functions and return success',
+            },
         },
-        'reason': 'These acknowledgements do not establish WLAN DMA quiescence.',
+        'reason': 'The legacy host-TX setup is unimplemented, and acknowledgements do not establish WLAN DMA quiescence.',
         'scope': 'This does not prove that no alternative hardware-specific stop sequence exists.',
     })
     return result
