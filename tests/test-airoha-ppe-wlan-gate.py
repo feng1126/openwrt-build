@@ -33,9 +33,10 @@ stub=r'''
 #define PTR_ERR(p) ((int)(intptr_t)(p))
 #define ERR_PTR(e) ((void *)(intptr_t)(e))
 typedef uint32_t u32;
-struct airoha_foe_entry {u32 ib1;union {struct {u32 ib2;} bridge;struct {u32 padding[2],ib2;} ipv4;struct {u32 padding[4],ib2;} ipv6;};};
+struct airoha_foe_entry {u32 ib1;union {struct {u32 ib2;} bridge;struct {u32 padding[10],ib2;} l2b;struct {u32 padding[2],ib2;} ipv4;struct {u32 padding[4],ib2;} ipv6;};};
 struct airoha_flow_table_entry {struct airoha_foe_entry data;unsigned hash;int type;struct airoha_flow_table_entry *l2_flows,*next;};
-struct airoha_eth {int flow_table;};
+struct airoha_eth {int flow_table;bool native;};
+static bool airoha_is_7581(struct airoha_eth *eth){return eth->native;}
 struct airoha_ppe {bool wlan_tx_blocked;struct airoha_eth *eth;};
 struct airoha_ppe_dev {void *priv;};struct rhashtable_iter {unsigned index;};
 static int flow_offload_mutex,ppe_lock;static struct airoha_foe_entry hw[8];
@@ -58,12 +59,19 @@ harness=r'''
 static struct airoha_foe_entry wlan(unsigned type){struct airoha_foe_entry e={.ib1=(type<<4)|AIROHA_FOE_STATE_BIND};if(!type)e.bridge.ib2=4;else if(type>=5)e.ipv6.ib2=4;else e.ipv4.ib2=4;return e;}
 int main(void){
  struct airoha_eth eth={0};struct airoha_ppe p={.eth=&eth};struct airoha_ppe_dev dev={.priv=&p};
- for(unsigned type=0;type<8;type++){struct airoha_foe_entry e=wlan(type);assert(airoha_ppe_foe_is_wlan_tx(&e));if(!type)e.bridge.ib2=2;else if(type>=5)e.ipv6.ib2=2;else e.ipv4.ib2=2;assert(!airoha_ppe_foe_is_wlan_tx(&e));}
+ for(unsigned type=0;type<8;type++){struct airoha_foe_entry e=wlan(type);assert(airoha_ppe_foe_is_wlan_tx(&p,&e,false));if(!type)e.bridge.ib2=2;else if(type>=5)e.ipv6.ib2=2;else e.ipv4.ib2=2;assert(!airoha_ppe_foe_is_wlan_tx(&p,&e,false));}
  struct airoha_flow_table_entry l4={.data=wlan(1),.hash=0,.type=FLOW_TYPE_L4};
  struct airoha_flow_table_entry wired={.hash=1,.type=FLOW_TYPE_L4};
  struct airoha_flow_table_entry child={.hash=2},stale={.hash=3};
  struct airoha_flow_table_entry l2={.data=wlan(0),.hash=0xffff,.type=FLOW_TYPE_L2,.l2_flows=&child};child.next=&stale;
  hw[0]=wlan(1);hw[2]=wlan(5);hw[3]=(struct airoha_foe_entry){0};
+ /* Native hardware IB2 is at a different offset from software templates. */
+ eth.native=true;struct airoha_foe_entry native=wlan(0);
+ native.l2b.ib2=4;native.bridge.ib2=2;
+ assert(airoha_ppe_foe_is_wlan_tx(&p,&native,true)&&!airoha_ppe_foe_is_wlan_tx(&p,&native,false));
+ native.l2b.ib2=2;native.bridge.ib2=4;
+ assert(!airoha_ppe_foe_is_wlan_tx(&p,&native,true)&&airoha_ppe_foe_is_wlan_tx(&p,&native,false));
+ hw[2]=wlan(0);hw[2].bridge.ib2=2;hw[2].l2b.ib2=4;
  table[0]=&l4;table[1]=&wired;table[2]=&l2;count=3;again=1;fail_hash=99;
  assert(!airoha_ppe_wlan_tx_gate(&dev,false)&&p.wlan_tx_blocked&&commits==2);
  assert(l4.hash==0xffff&&child.hash==0xffff&&stale.hash==0xffff&&wired.hash==1);

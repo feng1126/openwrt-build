@@ -35,3 +35,27 @@ L4 / L2 leaf 失效、保留重用的有线 entry、SRAM 超时与迭代器错�
 实机验收必须核对当前构建 manifest 的 hash，而非仅核对版本字符串。需验证
 双频双向吞吐、CPU 与 PPE 计数、重连/重密钥、关闭重开、异常复位、普通
 回退、管理帧、PON/有线 PPE；WiFi RX 安全/BA 仍由原厂 CPU 路径执行。
+
+## 云端补丁冲突修复
+
+云端运行 `53292752898` 在内核 prepare 阶段失败，原因是 932 来自未叠加完整
+Airoha 补丁的准备树，未兼容 930 增加的原生 L2B `commit:` 分支。此失败发生于
+驱动编译之前，原有单对象编译不能覆盖补丁组合问题。
+
+修正 932 后，以 CI 固定 OpenWrt 提交为来源，叠加 PON/HG 补丁，对原始
+Linux 6.18.71 的相关源码重放 79 个 Airoha 补丁，通过零 fuzz 检查；932 不需要
+行号偏移。旧 932 在同一回归用例中失败。修正版 PPE 对象已结合该完整 Airoha
+栈及 CI 的 netdev_from_priv / bitfield backport 编译通过。
+
+同时区分软件 bridge 模板与 AN7581 硬件 L2B 的 IB2 偏移，覆盖无线目的项
+识别、禁止新绑定和关闭时失效；保留有线项及 mailbox 失败后的所有权。
+
+复现补丁组合验证（不会修改输入树）：
+
+```sh
+python3 tests/test-airoha-ppe-patch-stack.py /path/to/pristine/linux-6.18.71 /path/to/openwrt-git
+python3 tests/test-airoha-ppe-wlan-gate.py
+```
+
+OpenWrt Git 仓库需包含 CI 固定提交 `218fac3ebf7d68c9277de724252215edafa3085f`。
+完整固件构建和实机验收仍需以修复后的云端结果为准。
