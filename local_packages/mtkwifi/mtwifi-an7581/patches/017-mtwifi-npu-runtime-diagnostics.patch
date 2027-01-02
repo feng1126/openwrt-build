@@ -1,0 +1,145 @@
+--- a/mt_wifi/embedded/common/hif_pci.c
++++ b/mt_wifi/embedded/common/hif_pci.c
+@@ -3539,6 +3539,64 @@
+ /*
+ *
+ */
++/* Diagnostics describe this implementation, not a negotiated NPU state.
++ * Counters cover all adapters in this module; ordinary PCI RX is not counted. */
++static char hg_npu_diag_abi[] = "rx-bridge-v1-no-dma-handoff";
++module_param_string(hg_npu_diag_abi, hg_npu_diag_abi, sizeof(hg_npu_diag_abi), 0444);
++MODULE_PARM_DESC(hg_npu_diag_abi, "HG offload diagnostic ABI (not acceleration status)");
++static bool hg_npu_debug;
++module_param_named(hg_npu_debug, hg_npu_debug, bool, 0644);
++MODULE_PARM_DESC(hg_npu_debug, "Rate-limited HG NPU bridge drop diagnostics");
++static atomic64_t hg_npu_bridge_submitted = ATOMIC64_INIT(0);
++static atomic64_t hg_npu_bridge_dropped = ATOMIC64_INIT(0);
++
++/* WEXT show is serialized with interface changes by RTNL. Read only cached
++ * software indices: no MMIO, mailbox command, queue handoff or counter reset. */
++INT hg_mtwifi_npu_show(RTMP_ADAPTER *ad, RTMP_STRING *arg)
++{
++	struct _PCI_HIF_T *hif;
++	unsigned int i;
++
++	(void)arg;
++	if (!ad || !ad->hdev_ctrl)
++		return FALSE;
++	pr_info("HG_NPU stage=status abi=%s offload=disabled reason=no_backend_handoff counter_scope=module submitted=%lld dropped=%lld debug=%u\n",
++		hg_npu_diag_abi, (long long)atomic64_read(&hg_npu_bridge_submitted),
++		(long long)atomic64_read(&hg_npu_bridge_dropped), READ_ONCE(hg_npu_debug));
++	if (!RTMP_TEST_FLAG(ad, fRTMP_ADAPTER_START_UP) ||
++	    RTMP_TEST_FLAG(ad, fRTMP_ADAPTER_HALT_IN_PROGRESS) ||
++	    RTMP_TEST_FLAG(ad, fRTMP_ADAPTER_NIC_NOT_EXIST)) {
++		pr_info("HG_NPU stage=layout result=unavailable reason=adapter_not_ready\n");
++		return TRUE;
++	}
++	hif = hc_get_hif_ctrl(ad->hdev_ctrl);
++	if (!hif || !hif->rx_ring || !hif->tx_ring)
++		return FALSE;
++	pr_info("HG_NPU stage=layout hifs=%u slave=%u rx_rings=%u tx_rings=%u indices=cached_software\n",
++		hif->pci_hif_chip_num, !!hif->slave_hif_chip, hif->rx_res_num, hif->tx_res_num);
++	for (i = 0; i < hif->rx_res_num; i++) {
++		struct hif_pci_rx_ring *ring = pci_get_rx_ring_by_ridx(hif, i);
++
++		if (!ring)
++			continue;
++		pr_info("HG_NPU stage=rx-layout resource=%u attr=%u band_tag=%u entries=%u buf_size=%u sw_read=%u cpu=%u dma_cached=%u\n",
++			i, ring->ring_attr, ring->band_idx, ring->ring_size,
++			ring->RxBufferSize, READ_ONCE(ring->RxSwReadIdx),
++			READ_ONCE(ring->RxCpuIdx), READ_ONCE(ring->RxDmaIdx));
++	}
++	for (i = 0; i < hif->tx_res_num; i++) {
++		struct hif_pci_tx_ring *ring = pci_get_tx_ring_by_ridx(hif, i);
++
++		if (!ring)
++			continue;
++		pr_info("HG_NPU stage=tx-layout resource=%u attr=%u band_tag=%u entries=%u sw_free=%u cpu=%u dma_cached=%u full=%u\n",
++			i, ring->ring_attr, ring->band_idx, ring->ring_size,
++			READ_ONCE(ring->TxSwFreeIdx), READ_ONCE(ring->TxCpuIdx),
++			READ_ONCE(ring->TxDmaIdx), READ_ONCE(ring->tx_ring_full_cnt));
++	}
++	return TRUE;
++}
++
+ /* Called only by an attached NPU backend after it has established queue
+  * ownership. Ordinary RX continues through the existing PCI path. */
+ void hg_mtwifi_npu_receive(void *priv, struct sk_buff *skb, u32 info, u32 data)
+@@ -3549,6 +3607,8 @@
+ 	RX_BLK rx_blk = {};
+ 	UINT8 expected, i;
+ 	UINT32 length;
++	const char *reason = "adapter_not_ready";
++	int validation;
+ 
+ 	(void)info;
+ 	(void)data;
+@@ -3557,14 +3617,22 @@
+ 	if (!ad || !ad->hdev_ctrl || ctx->band > 1 ||
+ 	    !RTMP_TEST_FLAG(ad, fRTMP_ADAPTER_START_UP) ||
+ 	    RTMP_TEST_FLAG(ad, fRTMP_ADAPTER_HALT_IN_PROGRESS) ||
+-	    RTMP_TEST_FLAG(ad, fRTMP_ADAPTER_NIC_NOT_EXIST) ||
+-	    skb_is_nonlinear(skb) ||
+-	    hg_npu_rmac_validate(skb->data, skb->len, ctx->band))
++	    RTMP_TEST_FLAG(ad, fRTMP_ADAPTER_NIC_NOT_EXIST))
+ 		goto drop;
++	reason = "nonlinear_skb";
++	if (skb_is_nonlinear(skb))
++		goto drop;
++	validation = hg_npu_rmac_validate(skb->data, skb->len, ctx->band);
++	reason = validation == -EOPNOTSUPP ? "unsupported_rmac" : "invalid_rmac";
++	if (validation)
++		goto drop;
+ 
+ 	hif = hc_get_hif_ctrl(ad->hdev_ctrl);
+-	if (!hif || !hc_get_arch_ops(ad->hdev_ctrl)->rx_pkt_process)
++	reason = "missing_rx_parser";
++	if (!hif || !hc_get_arch_ops(ad->hdev_ctrl) ||
++	    !hc_get_arch_ops(ad->hdev_ctrl)->rx_pkt_process)
+ 		goto drop;
++	reason = "missing_band_ring";
+ 	expected = ctx->band == 0 ? BAND0_RX_PCIE0 :
+ 		(hif->slave_hif_chip ? BAND1_RX_PCIE1 : BAND1_RX_PCIE0);
+ 	for (i = 0; i < hif->rx_res_num; i++) {
+@@ -3576,10 +3644,15 @@
+ 		skb_trim(skb, length);
+ 		if (ctx->reordered)
+ 			RX_BLK_SET_FLAG((&rx_blk), fRX_HG_NPU_REORDERED);
++		atomic64_inc(&hg_npu_bridge_submitted);
+ 		asic_rx_pkt_process(ad, i, &rx_blk, skb);
+ 		return;
+ 	}
+ drop:
++	atomic64_inc(&hg_npu_bridge_dropped);
++	if (READ_ONCE(hg_npu_debug))
++		pr_info_ratelimited("HG_NPU stage=bridge-drop reason=%s band=%u len=%u\n",
++			reason, ctx ? ctx->band : 255, skb->len);
+ 	dev_kfree_skb_any(skb);
+ }
+ EXPORT_SYMBOL_GPL(hg_mtwifi_npu_receive);
+--- a/mt_wifi/embedded/include/hg_airoha_rx_bridge.h
++++ b/mt_wifi/embedded/include/hg_airoha_rx_bridge.h
+@@ -13,4 +13,5 @@
+  * info/data are retained in the transport API for future PPE integration;
+  * this bridge does not claim or advertise flowtable hardware offload. */
+ void hg_mtwifi_npu_receive(void *priv, struct sk_buff *skb, u32 info, u32 data);
++INT hg_mtwifi_npu_show(RTMP_ADAPTER *ad, RTMP_STRING *arg);
+ #endif
+--- a/mt_wifi/embedded/ap/ap_cfg.c
++++ b/mt_wifi/embedded/ap/ap_cfg.c
+@@ -26,6 +26,7 @@
+ 
+ 
+ #include "rt_config.h"
++#include "hg_airoha_rx_bridge.h"
+ #include "mtwifi_hg_abi.h"
+ #include <linux/math64.h>
+ 
+@@ -2968,6 +2969,7 @@
+ 	RTMP_STRING *name;
+ 	INT (*set_proc)(RTMP_ADAPTER *pAd, RTMP_STRING *arg);
+ } *PRTMP_PRIVATE_SHOW_PROC, RTMP_PRIVATE_SHOW_SUPPORT_PROC[] = {
++	{"hg_npu", hg_mtwifi_npu_show},
+ #ifdef ACL_BLK_COUNT_SUPPORT
+ 	{"ACLRejectCount",				Show_ACLRejectCount_Proc},
+ #endif/*ACL_BLK_COUNT_SUPPORT*/

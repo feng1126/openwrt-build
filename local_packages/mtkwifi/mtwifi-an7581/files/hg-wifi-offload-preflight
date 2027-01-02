@@ -1,0 +1,62 @@
+#!/bin/sh
+# Read-only checks. Run on HG5585F; HG_OFFLOAD_ROOT permits offline fixtures.
+# Presence of firmware, a driver or PPE entries does not prove Wi-Fi offload.
+set -eu
+root=${HG_OFFLOAD_ROOT:-/}
+root=${root%/}
+dt="$root/sys/firmware/devicetree/base"
+
+read_strings() {
+	if [ -f "$1" ]; then
+		tr '\000' '\n' < "$1"
+	fi
+}
+
+board=$(read_strings "$dt/compatible" | head -n 1)
+printf 'board=%s\n' "${board:-unknown}"
+if [ "$board" != 'fiberhome,hg5585f-cu' ]; then
+	printf 'result=unsupported_board\n'
+	exit 2
+fi
+
+npu="$dt/soc/npu@1e900000"
+fw=$(read_strings "$npu/firmware-name")
+if [ -z "$fw" ]; then
+	fw='airoha/en7581_npu_rv32.bin
+airoha/en7581_npu_data.bin'
+	printf 'firmware_selection=driver_default\n'
+else
+	printf 'firmware_selection=device_tree\n'
+fi
+printf 'selected_firmware=%s\n' "$(printf '%s\n' "$fw" | awk 'BEGIN { sep="" } { printf "%s%s", sep, $0; sep="," } END { print "" }')"
+printf 'memory_regions=%s\n' "$(read_strings "$npu/memory-region-names" | awk 'BEGIN { sep="" } { printf "%s%s", sep, $0; sep="," } END { print "" }')"
+
+if [ -L "$root/sys/bus/platform/drivers/airoha-npu/1e900000.npu" ]; then
+	printf 'npu_driver_bound=yes\n'
+else
+	printf 'npu_driver_bound=no\n'
+fi
+
+if [ -d "$root/sys/module/mt_wifi" ]; then
+	printf 'wifi_driver=mt_wifi\n'
+elif [ -d "$root/sys/module/mt7915e" ]; then
+	printf 'wifi_driver=mt7915e\n'
+else
+	printf 'wifi_driver=unknown\n'
+fi
+
+if [ -f "$root/lib/firmware/airoha/en7581_MT7916_npu_rv32.bin" ] &&
+	[ -f "$root/lib/firmware/airoha/en7581_MT7916_npu_data.bin" ]; then
+	printf 'mt7916_firmware_installed=yes\n'
+else
+	printf 'mt7916_firmware_installed=no\n'
+fi
+
+# Count claimed WLAN IRQ handlers, not generic NPU mailbox/watchdog IRQs.
+irqs=0
+if [ -r "$root/proc/interrupts" ]; then
+	irqs=$(awk '/mt76-npu\.|mtwifi-npu\./ { n++ } END { print n+0 }' "$root/proc/interrupts")
+fi
+printf 'wlan_npu_irq_handlers=%s\n' "$irqs"
+printf 'result=not_verified\n'
+printf 'reason=firmware_and_ppe_presence_do_not_prove_wifi_dma_or_flow_offload\n'

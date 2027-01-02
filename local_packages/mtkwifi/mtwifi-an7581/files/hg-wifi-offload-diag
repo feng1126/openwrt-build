@@ -1,0 +1,95 @@
+#!/bin/sh
+# Passive diagnostics: no mailbox, MMIO, counter reset or queue takeover.
+set -eu
+root=${HG_OFFLOAD_ROOT:-/}
+root=${root%/}
+preflight=${HG_OFFLOAD_PREFLIGHT:-/usr/libexec/hg-wifi-offload-preflight}
+
+read_value() {
+	if [ -r "$1" ]; then tr '\n' ' ' < "$1"; else printf unknown; fi
+}
+
+status() {
+	printf 'diagnostic_version=1\n'
+	sh "$preflight"
+	printf 'driver_diag_abi=%s\n' "$(read_value "$root/sys/module/mt_wifi/parameters/hg_npu_diag_abi")"
+	printf 'driver_drop_debug=%s\n' "$(read_value "$root/sys/module/mt_wifi/parameters/hg_npu_debug")"
+	printf 'driver_rx_debug=%s\n' "$(read_value "$root/sys/module/mt_wifi/parameters/hg_rx_debug")"
+	printf 'driver_beacon_debug=%s\n' "$(read_value "$root/sys/module/mt_wifi/parameters/hg_bw_beacon_debug")"
+	printf 'driver_bandwidth_debug=%s\n' "$(read_value "$root/sys/module/mt_wifi/parameters/hg_bw_debug")"
+	printf 'driver_mlme_debug=%s\n' "$(read_value "$root/sys/module/mt_wifi/parameters/hg_mlme_debug")"
+	printf 'runtime_kernel=%s\n' "$(read_value "$root/proc/sys/kernel/osrelease")"
+	# Hash installed files; these hashes do not prove which bytes are running.
+	for name in en7581_npu_rv32.bin en7581_npu_data.bin en7581_MT7916_npu_rv32.bin en7581_MT7916_npu_data.bin; do
+		file="$root/lib/firmware/airoha/$name"
+		if [ -r "$file" ]; then
+			printf 'installed_firmware_sha256.%s=%s\n' "$name" "$(sha256sum "$file" | awk '{ print $1 }')"
+		fi
+	done
+	for device in "$root"/sys/bus/pci/devices/*; do
+		[ -r "$device/vendor" ] && [ -r "$device/device" ] || continue
+		[ "$(cat "$device/vendor")" = 0x14c3 ] || continue
+		case "$(cat "$device/device")" in 0x7906|0x790a) ;; *) continue ;; esac
+		printf 'pci.%s=device:%s,irq:%s\n' "${device##*/}" "$(read_value "$device/device")" "$(read_value "$device/irq")"
+	done
+}
+
+sample() {
+	printf 'sample=%s uptime=%s\n' "$1" "$(read_value "$root/proc/uptime")"
+	for iface in ra0 rai0; do
+		stats="$root/sys/class/net/$iface/statistics"
+		[ -d "$stats" ] || continue
+		for name in rx_bytes tx_bytes rx_packets tx_packets rx_errors tx_errors rx_dropped tx_dropped; do
+			printf 'net.%s.%s=%s\n' "$iface" "$name" "$(read_value "$stats/$name")"
+		done
+	done
+	if [ -r "$root/proc/softirqs" ]; then
+		awk '/NET_RX:|NET_TX:/ { gsub(/^[ \t]+/, ""); print "softirq." $0 }' "$root/proc/softirqs"
+	fi
+	if [ -r "$root/proc/interrupts" ]; then
+		awk '/airoha.*npu|npu.*airoha|mt76-npu\.|mtwifi-npu\.|mt7915|mt7916|mt_wifi/ { gsub(/^[ \t]+/, ""); print "irq." $0 }' "$root/proc/interrupts"
+	fi
+}
+
+case "${1:-status}" in
+	status)
+		[ "$#" -le 1 ] || exit 2
+		status
+		sample 1
+		;;
+	--samples)
+		[ "$#" -eq 3 ] || exit 2
+		# Deliberately bound both the number of samples and the delay.
+		case "$2" in [1-9]|[1-5][0-9]|60) ;; *) exit 2 ;; esac
+		case "$3" in [1-9]|[1-5][0-9]|60) ;; *) exit 2 ;; esac
+		status
+		i=1
+		while [ "$i" -le "$2" ]; do
+			sample "$i"
+			[ "$i" -eq "$2" ] || sleep "$3"
+			i=$((i + 1))
+		done
+		;;
+	--log-status)
+		[ "$#" -eq 1 ] || exit 2
+		# Explicit invocation only; no autostart or periodic log emitter.
+		status | while IFS= read -r line; do logger -t HG_NPU "$line"; done
+		;;
+	--driver)
+		[ "$#" -eq 1 ] || exit 2
+		abi=$(read_value "$root/sys/module/mt_wifi/parameters/hg_npu_diag_abi")
+		case "$abi" in rx-bridge-v1-no-dma-handoff*) ;; *)
+			printf 'driver_snapshot=unavailable reason=diagnostic_driver_not_running\n'
+			exit 2 ;;
+		esac
+		[ -z "$root" ] || exit 2
+		# The new show handler only reads cached software state. Run once on
+		# the primary interface: both bands share the same adapter/ring set.
+		iwpriv ra0 show hg_npu
+		printf 'driver_snapshot=logged tag=HG_NPU\n'
+		;;
+	*)
+		printf 'Usage: hg-wifi-offload-diag [status | --log-status | --driver | --samples COUNT INTERVAL]\n' >&2
+		exit 2
+		;;
+esac

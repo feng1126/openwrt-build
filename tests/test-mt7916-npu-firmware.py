@@ -1,0 +1,44 @@
+"""Known local firmware variants must not pass as safe to start/stop DMA."""
+from pathlib import Path
+import importlib.util
+import subprocess
+import sys
+
+repo = Path(__file__).resolve().parents[1]
+package = repo / 'local_packages/airoha-en7581-mt7916-npu-firmware'
+
+
+def load(path):
+    spec = importlib.util.spec_from_file_location(path.stem, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+checker = load(repo / 'scripts/check-mt7916-npu-firmware.py')
+code_path = package / 'files/en7581_MT7916_npu_rv32.bin'
+data_path = package / 'files/en7581_MT7916_npu_data.bin'
+code, data = code_path.read_bytes(), data_path.read_bytes()
+variants = [code]
+for filename, function in [('tdma_length_guard.py', 'guard'),
+                           ('pipeline_order.py', 'fix_order'),
+                           ('tdma_enqueue_lock.py', 'serialize_enqueue')]:
+    code = getattr(load(package / 'tools' / filename), function)(code)
+    variants.append(code)
+for code in variants:
+    result = checker.inspect(code, data)
+    assert result['status'] == 'blocked_unverified_quiescence'
+    assert result['full_offload_ready'] is False
+    assert len(result['checks']) == 3
+
+for bad_code, bad_data in [(b'', data), (code[:12], data),
+                           (code[:-1] + bytes([code[-1] ^ 1]), data),
+                           (code, data[:-1]), (code, b'')]:
+    result = checker.inspect(bad_code, bad_data)
+    assert result['status'] == 'unverified_firmware'
+    assert result['full_offload_ready'] is False
+
+process = subprocess.run([sys.executable, str(repo / 'scripts/check-mt7916-npu-firmware.py'),
+                          str(code_path), str(data_path)], capture_output=True, text=True)
+assert process.returncode == 2 and 'blocked_unverified_quiescence' in process.stdout
+print('PASS: stock and all three local firmware patches retain unsupported/no-op acknowledgements; unknown pairs remain unverified')

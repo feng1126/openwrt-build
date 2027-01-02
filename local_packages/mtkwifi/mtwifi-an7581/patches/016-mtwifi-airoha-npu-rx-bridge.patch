@@ -1,0 +1,227 @@
+--- a/mt_wifi/embedded/common/hif_pci.c
++++ b/mt_wifi/embedded/common/hif_pci.c
+@@ -18,6 +18,8 @@
+ #include "rt_config.h"
+ #include "common/link_list.h"
+ #include "multi_hif.h"
++#include "hg_airoha_rx_bridge.h"
++#include "hg_npu_rx_wire.h"
+ #ifdef RX_RPS_SUPPORT
+ #include "mac/mac_mt/fmac/mt_fmac.h"
+ #endif
+@@ -3537,6 +3539,51 @@
+ /*
+ *
+ */
++/* Called only by an attached NPU backend after it has established queue
++ * ownership. Ordinary RX continues through the existing PCI path. */
++void hg_mtwifi_npu_receive(void *priv, struct sk_buff *skb, u32 info, u32 data)
++{
++	struct hg_mtwifi_rx_context *ctx = priv;
++	RTMP_ADAPTER *ad = ctx ? ctx->adapter : NULL;
++	struct _PCI_HIF_T *hif;
++	RX_BLK rx_blk = {};
++	UINT8 expected, i;
++	UINT32 length;
++
++	(void)info;
++	(void)data;
++	if (!skb)
++		return;
++	if (!ad || !ad->hdev_ctrl || ctx->band > 1 ||
++	    !RTMP_TEST_FLAG(ad, fRTMP_ADAPTER_START_UP) ||
++	    RTMP_TEST_FLAG(ad, fRTMP_ADAPTER_HALT_IN_PROGRESS) ||
++	    RTMP_TEST_FLAG(ad, fRTMP_ADAPTER_NIC_NOT_EXIST) ||
++	    skb_is_nonlinear(skb) ||
++	    hg_npu_rmac_validate(skb->data, skb->len, ctx->band))
++		goto drop;
++
++	hif = hc_get_hif_ctrl(ad->hdev_ctrl);
++	if (!hif || !hc_get_arch_ops(ad->hdev_ctrl)->rx_pkt_process)
++		goto drop;
++	expected = ctx->band == 0 ? BAND0_RX_PCIE0 :
++		(hif->slave_hif_chip ? BAND1_RX_PCIE1 : BAND1_RX_PCIE0);
++	for (i = 0; i < hif->rx_res_num; i++) {
++		struct hif_pci_rx_ring *ring = pci_get_rx_ring_by_ridx(hif, i);
++
++		if (ring->ring_attr != HIF_RX_DATA || ring->band_idx != expected)
++			continue;
++		length = hg_npu_get_le32(skb->data) & 0xffff;
++		skb_trim(skb, length);
++		if (ctx->reordered)
++			RX_BLK_SET_FLAG((&rx_blk), fRX_HG_NPU_REORDERED);
++		asic_rx_pkt_process(ad, i, &rx_blk, skb);
++		return;
++	}
++drop:
++	dev_kfree_skb_any(skb);
++}
++EXPORT_SYMBOL_GPL(hg_mtwifi_npu_receive);
++
+ static BOOLEAN pci_rx_dma_done_handle(RTMP_ADAPTER *pAd, UINT8 resource_idx)
+ {
+ 	BOOLEAN bReschedule = FALSE;
+--- a/mt_wifi/embedded/include/rtmp.h
++++ b/mt_wifi/embedded/include/rtmp.h
+@@ -9362,6 +9362,7 @@
+ 	fRX_CLM = (1 << 21),
+ 	fRX_ICV_ERR = (1 << 22),
+ 	fRX_TKIP_MIC_ERR = (1 << 23),
++	fRX_HG_NPU_REORDERED = (1 << 24), /* only set by the NPU bridge */
+ } RX_BLK_FLAGS;
+ 
+ #define QOS_USER_PRIORITY_MASK 0x000f
+--- a/mt_wifi/embedded/common/cmm_data.c
++++ b/mt_wifi/embedded/common/cmm_data.c
+@@ -4129,6 +4129,9 @@
+ 		return;
+ 	}
+ 
++	if (RX_BLK_TEST_FLAG(rx_blk, fRX_HG_NPU_REORDERED))
++		indicate_rx_pkt(pAd, rx_blk, wdev_idx);
++	else
+ 		ba_reorder(pAd, rx_blk, wdev_idx);
+ }
+ 
+--- /dev/null
++++ b/mt_wifi/embedded/include/hg_airoha_rx_bridge.h
+@@ -0,0 +1,16 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef HG_AIROHA_RX_BRIDGE_H
++#define HG_AIROHA_RX_BRIDGE_H
++#include <linux/skbuff.h>
++/* Backend must retain adapter/context until producer DMA, IRQs and polls have
++ * stopped. reordered is true only for packets already processed by NPU BA. */
++struct hg_mtwifi_rx_context {
++ void *adapter;
++ u8 band;
++ bool reordered;
++};
++/* Consumes skb on every path. Firmware events stay on the original HIF path.
++ * info/data are retained in the transport API for future PPE integration;
++ * this bridge does not claim or advertise flowtable hardware offload. */
++void hg_mtwifi_npu_receive(void *priv, struct sk_buff *skb, u32 info, u32 data);
++#endif
+--- /dev/null
++++ b/mt_wifi/embedded/include/hg_npu_rx_wire.h
+@@ -0,0 +1,120 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef HG_NPU_RX_WIRE_H
++#define HG_NPU_RX_WIRE_H
++
++#define HG_NPU_RX_DONE 1u
++#define HG_NPU_RX_LAST (1u << 29)
++#define HG_NPU_RX_MAX_FRAGS 8u
++#define HG_NPU_RX_MAX_FRAME 16384u
++
++static inline unsigned int hg_npu_get_le32(const unsigned char *p)
++{
++	return (unsigned int)p[0] | (unsigned int)p[1] << 8 |
++		(unsigned int)p[2] << 16 | (unsigned int)p[3] << 24;
++}
++
++/* Bound the variable RMAC groups before entering the vendor parser. Only
++ * ordinary/duplicate RX data belongs here; firmware events retain their ring. */
++static inline int hg_npu_rmac_validate(const unsigned char *packet,
++	unsigned int length, unsigned int band)
++{
++	unsigned int w0, w1, w2, size, prefix = 24, type;
++
++	if (!packet || length < 24 || length > HG_NPU_RX_MAX_FRAME || band > 1)
++		return -EINVAL;
++	w0 = hg_npu_get_le32(packet);
++	w1 = hg_npu_get_le32(packet + 4);
++	w2 = hg_npu_get_le32(packet + 8);
++	type = w0 >> 27;
++	if (type != 2 && type != 3)
++		return -EOPNOTSUPP;
++	if (((w1 >> 28) & 1) != band)
++		return -EBADMSG;
++	size = w0 & 0xffff;
++	if (w1 & (1u << 11)) prefix += 16;
++	if (w1 & (1u << 12)) prefix += 8;
++	if (w1 & (1u << 13)) prefix += 8;
++	if (w1 & (1u << 14)) prefix += 16;
++	if (w1 & (1u << 15)) prefix += 72;
++	prefix += ((w2 >> 14) & 3) * 2;
++	/* Keep short control frames (ACK/CTS/BAR) on the vendor slow path.
++	 * Bound variable data headers before the vendor reads addresses/QoS. */
++	if (w2 & (1u << 25))
++		prefix += 14;
++	else {
++		unsigned int frame_type, subtype, fc0, fc1, header;
++
++		if (size > length || size < prefix + 2)
++			return -EBADMSG;
++		fc0 = packet[prefix];
++		fc1 = packet[prefix + 1];
++		frame_type = (fc0 >> 2) & 3;
++		subtype = fc0 >> 4;
++		if (frame_type == 1)
++			header = subtype == 12 || subtype == 13 ? 10 : 16;
++		else if (frame_type == 0)
++			header = 24;
++		else if (frame_type == 2) {
++			header = (fc1 & 3) == 3 ? 30 : 24;
++			if (subtype & 8) {
++				header += 2;
++				if (fc1 & 0x80)
++					header += 4;
++			}
++		} else
++			return -EOPNOTSUPP;
++		prefix += header;
++	}
++	return size >= prefix && size <= length ? 0 : -EBADMSG;
++}
++
++/* Native words are converted from little endian by the DMA consumer. */
++struct hg_npu_rx_view {
++	unsigned int fragments;
++	unsigned int length;
++};
++
++/* Returns 0, -EAGAIN (leave ownership unchanged), or an invalid completed
++ * chain to discard. On an invalid chain fragments is the number to recycle.
++ * No producer-controlled address or kernel pointer is ever followed. */
++static inline int hg_npu_rx_inspect(const unsigned int *ctrl, const unsigned int *info,
++	unsigned int available, unsigned int capacity, struct hg_npu_rx_view *view)
++{
++	unsigned int i, total, parts;
++
++	view->fragments = view->length = 0;
++	if (!available || available > HG_NPU_RX_MAX_FRAGS ||
++	    !capacity || capacity > 0x3fff)
++		return -EINVAL;
++	if (!(ctrl[0] & HG_NPU_RX_DONE))
++		return -EAGAIN;
++	total = (ctrl[0] >> 15) & 0x3fff;
++	/* The legacy MT7916 protocol stores total packet length, not buffer
++	 * capacity, in LEN. Ordinary packets need not set LAST. */
++	parts = total == ((ctrl[0] >> 1) & 0x3fff) ? 1 : (info[0] >> 29) & 7;
++	if (!total || !parts || parts > available) {
++		view->fragments = 1;
++		return -EBADMSG;
++	}
++	for (i = 0; i < parts; i++) {
++		unsigned int len, declared;
++
++		if (!(ctrl[i] & HG_NPU_RX_DONE)) {
++			view->fragments = view->length = 0;
++			return -EAGAIN;
++		}
++		view->fragments = i + 1;
++		len = (ctrl[i] >> 1) & 0x3fff;
++		declared = (ctrl[i] >> 15) & 0x3fff;
++		if (!len || len > capacity || declared != total ||
++		    len > total - view->length)
++			return -EBADMSG;
++		if (parts > 1 && (((info[i] >> 26) & 7) != i + 1 ||
++		    ((info[i] >> 29) & 7) != parts ||
++		    !!(ctrl[i] & HG_NPU_RX_LAST) != (i + 1 == parts)))
++			return -EBADMSG;
++		view->length += len;
++	}
++	return view->length == total ? 0 : -EBADMSG;
++}
++#endif

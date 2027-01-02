@@ -1,0 +1,1 @@
+../local_packages/mtkwifi/mtwifi-an7581/files/hg-wifi-offload-preflight

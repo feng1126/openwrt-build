@@ -3,11 +3,12 @@ include $(INCLUDE_DIR)/kernel.mk
 
 PKG_NAME:=mtwifi-an7581
 PKG_VERSION:=7.6.7.3
-PKG_RELEASE:=7
+PKG_RELEASE:=8
 PKG_SOURCE:=mt79xx_20250408-705eb4.tar.xz
 PKG_SOURCE_URL:=https://raw.githubusercontent.com/hanwckf/immortalwrt-mt798x/refs/heads/openwrt-21.02/dl
 PKG_HASH:=b029d7b43c498193092dc6a3c857361c8835ce34bb306561c550ac0539784a78
 PKG_BUILD_DIR:=$(KERNEL_BUILD_DIR)/$(PKG_NAME)
+PKG_CONFIG_DEPENDS:=CONFIG_MTWIFI_AIROHA_NPU_RX_TRANSPORT
 
 include $(INCLUDE_DIR)/package.mk
 
@@ -15,8 +16,21 @@ define KernelPackage/mtwifi-an7581
   SUBMENU:=Wireless Drivers
   TITLE:=MediaTek MT7916 proprietary vendor Wi-Fi driver for AN7581
   DEPENDS:=@TARGET_airoha_an7581 +wireless-regdb
-  FILES:=$(PKG_BUILD_DIR)/mt_wifi_ap/mt_wifi.ko
+  FILES:=$(PKG_BUILD_DIR)/mt_wifi_ap/mt_wifi.ko \
+	$(if $(CONFIG_MTWIFI_AIROHA_NPU_RX_TRANSPORT),$(PKG_BUILD_DIR)/hg_airoha_rx/hg_mtwifi_npu_rx.ko)
   AUTOLOAD:=$(call AutoProbe,mt_wifi)
+endef
+
+define KernelPackage/mtwifi-an7581/config
+	config MTWIFI_AIROHA_NPU_RX_TRANSPORT
+		bool "Build experimental Airoha NPU RX host transport"
+		default n
+		help
+		  Compile the standalone RX DMA host transport. The MTWiFi receive
+		  bridge is supplied by the main driver independently of this option.
+		  This does not implement firmware handshake, queue takeover, IRQ
+		  activation or TX/PPE flow offload, and does not enable acceleration.
+		  The helper is not autoloaded. Keep disabled for normal firmware.
 endef
 
 define KernelPackage/mtwifi-an7581/description
@@ -95,15 +109,20 @@ define Build/Prepare
 	mkdir -p $(PKG_BUILD_DIR)
 	tar -xJf $(DL_DIR)/$(PKG_SOURCE) -C $(PKG_BUILD_DIR)
 	$(Build/Patch)
+	$(if $(CONFIG_MTWIFI_AIROHA_NPU_RX_TRANSPORT),mkdir -p $(PKG_BUILD_DIR)/hg_airoha_rx; $(CP) ./experimental/airoha-rx/Makefile ./experimental/airoha-rx/hg_npu_rx.c ./experimental/airoha-rx/hg_npu_rx.h ./experimental/airoha-rx/hg_npu_rx_wire.h $(PKG_BUILD_DIR)/hg_airoha_rx/)
 endef
 
 define Build/Compile
 	+$(MAKE) $(MTWIFI_MAKE_OPTS) modules
+	+$(if $(CONFIG_MTWIFI_AIROHA_NPU_RX_TRANSPORT),$(MAKE) -C "$(LINUX_DIR)" $(KERNEL_MAKE_FLAGS) M="$(PKG_BUILD_DIR)/hg_airoha_rx" modules,:)
 endef
 
 define KernelPackage/mtwifi-an7581/install
 	$(INSTALL_DIR) $(1)/lib/firmware
 	$(INSTALL_DIR) $(1)/etc/uci-defaults
+	$(INSTALL_DIR) $(1)/usr/libexec $(1)/usr/sbin
+	$(INSTALL_BIN) ./files/hg-wifi-offload-preflight $(1)/usr/libexec/hg-wifi-offload-preflight
+	$(INSTALL_BIN) ./files/hg-wifi-offload-diag $(1)/usr/sbin/hg-wifi-offload-diag
 	$(INSTALL_BIN) ./files/10-mt7916-vendor-eeprom $(1)/etc/uci-defaults/
 	$(CP) $(PKG_BUILD_DIR)/bin/mt7916/rebb/WIFI_RAM_CODE_MT7916.bin $(1)/lib/firmware/
 	$(CP) $(PKG_BUILD_DIR)/bin/mt7916/rebb/mt7916_patch_e1_hdr.bin $(1)/lib/firmware/

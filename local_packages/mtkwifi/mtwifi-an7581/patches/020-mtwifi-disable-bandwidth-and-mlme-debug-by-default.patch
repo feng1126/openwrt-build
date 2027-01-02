@@ -1,0 +1,52 @@
+--- a/mt_wifi/embedded/include/hg_bw_diag.h
++++ b/mt_wifi/embedded/include/hg_bw_diag.h
+@@ -3,10 +3,12 @@
+ #define HG_BW_DIAG_H
+ #include <linux/ratelimit.h>
+ 
++extern bool hg_bw_debug;
++
+ static inline bool hg_bw_diag_peer(const unsigned char *mac)
+ {
+ 	static const unsigned char target[6] = {0x6a, 0x80, 0xc8, 0x4d, 0x6e, 0x0b};
+-	return mac && !memcmp(mac, target, sizeof(target));
++	return READ_ONCE(hg_bw_debug) && mac && !memcmp(mac, target, sizeof(target));
+ }
+ 
+ /* Association fixed fields: 24-byte header, cap/listen, optional current AP.
+--- a/mt_wifi/embedded/mgmt/mgmt_he.c
++++ b/mt_wifi/embedded/mgmt/mgmt_he.c
+@@ -19,7 +19,10 @@
+ #include "rt_config.h"
+ #include "hg_bw_diag.h"
+ 
+-/* Beacon/probe construction is frequent; keep association diagnostics visible. */
++/* All HG_BW diagnostics are opt-in. AP advertisements have a separate gate. */
++bool hg_bw_debug;
++module_param_named(hg_bw_debug, hg_bw_debug, bool, 0644);
++MODULE_PARM_DESC(hg_bw_debug, "Enable rate-limited HG_BW association diagnostics");
+ static bool hg_bw_beacon_debug;
+ module_param_named(hg_bw_beacon_debug, hg_bw_beacon_debug, bool, 0644);
+ MODULE_PARM_DESC(hg_bw_beacon_debug, "Enable rate-limited HG_BW AP HE advertisement logs");
+--- a/mt_wifi/embedded/common/mlme.c
++++ b/mt_wifi/embedded/common/mlme.c
+@@ -27,6 +27,10 @@
+ #include "rt_config.h"
+ #include <linux/ratelimit.h>
+ #include <linux/atomic.h>
++
++static bool hg_mlme_debug;
++module_param_named(hg_mlme_debug, hg_mlme_debug, bool, 0644);
++MODULE_PARM_DESC(hg_mlme_debug, "Enable rate-limited HG_MLME cross-band diagnostics");
+ #include <linux/version.h>
+ #if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0)
+ #include <linux/stdarg.h>
+@@ -6184,7 +6188,7 @@
+ 		static atomic_t hg_band_events = ATOMIC_INIT(0);
+ 		unsigned int events = (unsigned int)atomic_inc_return(&hg_band_events);
+ 
+-		if (__ratelimit(&hg_band_limit))
++		if (READ_ONCE(hg_mlme_debug) && __ratelimit(&hg_band_limit))
+ 			pr_warn("HG_MLME cross_band_events=%u orig=%u/%u recv=%u/%u\n",
+ 				events, HcGetBandByWdev(orig_wdev), orig_wdev->channel,
+ 				HcGetBandByWdev(msg_recv_wdev), msg_recv_wdev->channel);

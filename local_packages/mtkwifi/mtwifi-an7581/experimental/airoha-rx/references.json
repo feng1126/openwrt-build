@@ -1,0 +1,44 @@
+[
+  {
+    "repository": "Sirherobrine23/airoha_sdk_wireless",
+    "commit": "828414b3db0af4ada1ddf086c9a13e3b57ce626d",
+    "path": "wifi/MT7916_v7623/embedded/common/hif_pci.c",
+    "sha256": "e56753815dbb8a8a1c90edc4503fa6e61baab56588f6f68cc958c08dd0070f27"
+  },
+  {
+    "repository": "Sirherobrine23/airoha_sdk_wireless",
+    "commit": "828414b3db0af4ada1ddf086c9a13e3b57ce626d",
+    "path": "wifi/MT7916_v7623/embedded/common/cmm_data.c",
+    "sha256": "485662cb4c72c612450306b86c40b11f9b5eff07ce55b623e0d59c6425de823a"
+  },
+  {
+    "repository": "Sirherobrine23/airoha_sdk_wireless",
+    "commit": "828414b3db0af4ada1ddf086c9a13e3b57ce626d",
+    "path": "wifi/MT7916_v7623/os/linux/pci_main_dev.c",
+    "sha256": "1c907b239179f10bfeb617af223b37373278012a3817f41f62435b1472357161"
+  },
+  {
+    "repository": "mmmorks/airoha_sdk",
+    "commit": "32b5aa356c2406edef8806aaf75451ff0a5286f2",
+    "path": "private/npu/hostadpt/hostadpt.c",
+    "sha256": "ac74dcf150b6b69b24cc95c464b00ae0ed4840d5f9ffb0f7ced4e98ef1be8891"
+  },
+  {
+    "repository": "mmmorks/airoha_sdk",
+    "commit": "32b5aa356c2406edef8806aaf75451ff0a5286f2",
+    "path": "private/npu/hostadpt/hostadpt.h",
+    "sha256": "481b320fea5b15d61f5a5c5acee664eeb4a188cb54a3c61a1dc36192fbd15aca"
+  },
+  {
+    "repository": "mmmorks/airoha_sdk",
+    "commit": "32b5aa356c2406edef8806aaf75451ff0a5286f2",
+    "path": "linux/include/global_inc/modules/npu/wifi_mail_type.h",
+    "sha256": "8b4c97888ae63deba0b8920bf6f664b0d9855b1f997d9457d56327ea5a71dec2"
+  },
+  {
+    "repository": "mmmorks/airoha_sdk",
+    "commit": "32b5aa356c2406edef8806aaf75451ff0a5286f2",
+    "path": "linux/include/global_inc/modules/npu/npu_host_adpt.h",
+    "sha256": "0115540f0b38c9e613bc8135b97670068ed318d0f9eba133867c21ebb3d99261"
+  }
+]

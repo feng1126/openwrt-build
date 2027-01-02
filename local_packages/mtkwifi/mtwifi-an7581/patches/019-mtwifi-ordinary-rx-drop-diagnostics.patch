@@ -1,0 +1,66 @@
+--- a/mt_wifi/embedded/common/cmm_data.c
++++ b/mt_wifi/embedded/common/cmm_data.c
+@@ -25,6 +25,8 @@
+ 
+ 
+ #include "rt_config.h"
++
++static void hg_rx_drop_diag(RX_BLK *rx, const char *path, const char *reason);
+ #ifdef TXRX_STAT_SUPPORT
+ #include "hdev/hdev_basic.h"
+ #endif
+@@ -5618,6 +5620,7 @@
+ 
+ 				pMbss->RxDropCount++;
+ 				pMbss->RxErrorCount++;
++				hg_rx_drop_diag(pRxBlk, "rmac", "hardware_cipher_error");
+ 			}
+ #ifdef TXRX_STAT_SUPPORT
+ 			if (FC->FrDs == 0 && pRxInfo->U2M && (VALID_UCAST_ENTRY_WCID(pAd, pRxBlk->wcid))) {
+@@ -7043,6 +7046,20 @@
+ }
+ 
+ 
++/* HG ordinary RX diagnostics. No packet contents, keys, counter resets or
++ * firmware commands. Separate from NPU diagnostics because PCI RX is active. */
++static bool hg_rx_debug;
++module_param_named(hg_rx_debug, hg_rx_debug, bool, 0644);
++MODULE_PARM_DESC(hg_rx_debug, "Rate-limited HG ordinary RX drop reasons");
++
++static void hg_rx_drop_diag(RX_BLK *rx, const char *path, const char *reason)
++{
++	if (!READ_ONCE(hg_rx_debug))
++		return;
++	pr_info_ratelimited("HG_RX stage=drop path=%s reason=%s band=%u bss=%u wcid=%u len=%u flags=%08x\n",
++		path, reason, rx->band, rx->bss_idx, rx->wcid, rx->DataSize, rx->Flags);
++}
++
+ VOID dev_rx_802_3_data_frm(RTMP_ADAPTER *pAd, RX_BLK *pRxBlk)
+ {
+ 	MAC_TABLE_ENTRY *pEntry = NULL;
+@@ -7073,6 +7090,8 @@
+ 		pRxBlk->bss_idx < pAd->ApCfg.BssidNum) {
+ 		pAd->ApCfg.MBSSID[pRxBlk->bss_idx].RxDropCount++;
+ 		pAd->ApCfg.MBSSID[pRxBlk->bss_idx].RxErrorCount++;
++		hg_rx_drop_diag(pRxBlk, "8023",
++			pEntry ? "handler_rejected" : "not_allowed");
+ 	}
+ #ifdef TXRX_STAT_SUPPORT
+ 	if (pEntry && IS_ENTRY_CLIENT(pEntry) && (pEntry->Sst == SST_ASSOC)) {
+@@ -7124,6 +7143,8 @@
+ 		!(pFmeCtrl->SubType & 0x04)) {
+ 		pAd->ApCfg.MBSSID[pRxBlk->bss_idx].RxDropCount++;
+ 		pAd->ApCfg.MBSSID[pRxBlk->bss_idx].RxErrorCount++;
++		hg_rx_drop_diag(pRxBlk, "80211",
++			pEntry ? "handler_rejected" : "not_allowed");
+ 	}
+ #ifdef TXRX_STAT_SUPPORT
+ 	if (pEntry && IS_ENTRY_CLIENT(pEntry) && (pEntry->Sst == SST_ASSOC) && !(pFmeCtrl->SubType & 0x04)) {
+@@ -7291,6 +7312,7 @@
+ 			INC_COUNTER64(pEntry->RxErrorsReceived);
+ #endif
+ 		pAd->Counters8023.RxErrors++;
++		hg_rx_drop_diag(pRxBlk, "rmac", "rx_descriptor_error");
+ 		RELEASE_NDIS_PACKET(pAd, pRxPacket, NDIS_STATUS_FAILURE);
+ #ifdef A4_CONN
+ 		/*Avoid error logs in case of 4Address frame*/

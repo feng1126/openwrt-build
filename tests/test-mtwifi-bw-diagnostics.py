@@ -32,6 +32,8 @@ static inline int __ratelimit(int *state) { (void)state; return allowed; }
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#define READ_ONCE(x) (x)
+bool hg_bw_debug;
 static int allowed = 1, raw, ht, he, end, malformed, ht40, intolerant, he40;
 static void record(const char *fmt, ...) {
     va_list ap;
@@ -59,6 +61,10 @@ int main(void) {
     memcpy(f + 10, target, 6);
     f[28] = 45; f[29] = 2; f[30] = 2; f[31] = 0x40;
     f[32] = 255; f[33] = 18; f[34] = 35; f[41] = 2;
+    hg_bw_diag_assoc(f, 52, false);
+    assert(raw == 0 && ht == 0 && he == 0 && end == 0);
+    assert(!hg_bw_diag_peer(target));
+    hg_bw_debug = true;
     hg_bw_diag_assoc(f, 52, false);
     assert(raw == 1 && ht == 1 && he == 1 && end == 1);
     assert(ht40 == 1 && intolerant == 1 && he40 == 1);
@@ -97,4 +103,7 @@ int main(void) {
     for stage in ('ap-he-build', 'peer-he-parsed', 'he-before-clamp', 'he-final'):
         assert 'stage=' + stage in he_source
     assert 'stage=peer-ht-parsed' in (root / 'mt_wifi/embedded/mgmt/mgmt_ht.c').read_text()
+    assert 'bool hg_bw_debug;' in he_source
+    assert 'static bool hg_bw_beacon_debug;' in he_source
+    assert 'READ_ONCE(hg_mlme_debug) && __ratelimit' in (root / 'mt_wifi/embedded/common/mlme.c').read_text()
 print('PASS: complete trial patch chain applies with fuzz=0; instrumentation sites present')
