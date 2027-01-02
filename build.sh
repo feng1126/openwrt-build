@@ -36,7 +36,7 @@ mkdir -p "$work/logs" "$work/.hg-build-cache"
 build_lock="$work/.hg-build-cache/build.lock"
 # Opening a contended lock must not erase the current owner's diagnostic record.
 exec 9>>"$build_lock"
-if ! flock -n 9; then
+if ! python3 "$repo/scripts/hg-build-processes.py" acquire "$work" "$repo" "$$"; then
   exec 9>&-
   echo 'Another HG build is using this OpenWrt checkout.' >&2
   lock_owner=''
@@ -49,11 +49,33 @@ if ! flock -n 9; then
   echo 'Wait for the existing build, or stop its confirmed process before retrying. Do not delete the lock file.' >&2
   exit 1
 fi
-printf 'pid=%s host=%s started=%s\n' "$$" "${HOSTNAME:-unknown}" "$(date -u +%FT%TZ)" > "$build_lock"
 # tee must not prolong the lock lifetime when another writer keeps its pipe open.
 # Real build children retain fd 9 so interrupted, still-running work stays locked.
 exec > >(tee -a "$work/logs/build.log" 9>&-) 2>&1
 trap 'echo "Build failed at line $LINENO; see $work/logs/build.log" >&2' ERR
+hg_build_exit() {
+  local status=$?
+  trap - EXIT
+  trap '' INT TERM
+  # Reap this build's still-running children before releasing its lock. This
+  # also runs after make errors, Ctrl+C and TERM; caches are left untouched.
+  if ! python3 "$repo/scripts/hg-build-processes.py" drain "$work" "$repo" "$$"; then
+    echo 'Some build descendants remain; the next run will check them again.' >&2
+    [[ "$status" != 0 ]] || status=1
+  fi
+  exec 9>&-
+  exit "$status"
+}
+trap hg_build_exit EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+hg_build_run() {
+  # An explicit wait lets TERM/INT reach our traps immediately instead of
+  # deferring them until a foreground make/download command finishes.
+  "$@" <&0 &
+  local child=$!
+  wait "$child"
+}
 if [[ "$clean_build" == 1 ]]; then
   echo 'Explicit clean build: removing outputs; keeping dl/ and .ccache/.'
   rm -rf -- "$work/build_dir" "$work/staging_dir" "$work/tmp" "$work/bin"
@@ -104,7 +126,7 @@ python3 scripts/apply-mtwifi-iwinfo.py "$work"
 for default in 96-hg5585f-leds 97-hg5585f-retire-client-guard; do
   install -Dm755 "$repo/files/etc/uci-defaults/$default" "$work/files/etc/uci-defaults/$default"
 done
-python3 scripts/fix-uhttpd-ucode-status.py "$work"
+hg_build_run python3 scripts/fix-uhttpd-ucode-status.py "$work"
 sed -i 's/kmod-mt7915e kmod-mt7916-firmware wpad-openssl/kmod-mtwifi-an7581 wifi-dats mtwifi-cfg luci-app-mtwifi-cfg wifi-scripts wireless-tools iwinfo/' "$work/target/linux/airoha/image/an7581.mk"
 cat configs/hg5585f-cu-mtwifi.kernel.config >> "$work/target/linux/airoha/an7581/config-6.18"
 mkdir -p "$work/package/custom"
@@ -178,11 +200,11 @@ for feed in (tree / 'feeds').glob('*'):
     if paths:
         subprocess.run(['git', 'restore', '--staged', '--worktree', '--', *paths], cwd=feed, check=True)
 PY
-  ./scripts/feeds update -a
+  hg_build_run ./scripts/feeds update -a
 else
   echo 'Reusing downloaded feeds; use HG_UPDATE_FEEDS=1 to update upstream feeds.'
 fi
-./scripts/feeds install -a
+hg_build_run ./scripts/feeds install -a
 printf '%s\n' "$feeds_signature" > .hg-build-cache/feeds.sha256
 rm -f package/feeds/luci/luci-app-adguardhome
 if [[ -e feeds/luci/.git ]]; then
@@ -274,11 +296,11 @@ python3 "$repo/scripts/hg-build-cache.py" finish "$work"
 while IFS= read -r clean_target; do
   [[ -n "$clean_target" ]] || continue
   echo "Source inputs changed: make $clean_target"
-  make "$clean_target" V=s >> "$work/logs/incremental-clean.log" 2>&1
+  hg_build_run make "$clean_target" V=s >> "$work/logs/incremental-clean.log" 2>&1
 done < "$work/.hg-build-cache/clean-targets"
 python3 "$repo/scripts/hg-build-cache.py" commit "$work"
 echo "Downloading sources with $download_jobs parallel jobs (log: $work/logs/download.log)"
-make -j"$download_jobs" download > "$work/logs/download.log" 2>&1
+hg_build_run make -j"$download_jobs" download > "$work/logs/download.log" 2>&1
 echo "Compiling with $jobs jobs (log: $work/logs/compile.log)"
-make -j"$jobs" V=s > "$work/logs/compile.log" 2>&1
+hg_build_run make -j"$jobs" V=s > "$work/logs/compile.log" 2>&1
 echo "Build complete: $work/bin/targets/airoha/an7581"
