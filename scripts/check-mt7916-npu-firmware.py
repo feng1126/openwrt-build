@@ -19,6 +19,41 @@ KNOWN_CODE = {
     'c2ac0920cf8ba5cf9a3168335ab0557d04cf83afc5090b40afaff207c3140339': 'enqueue-lock',
 }
 KNOWN_DATA = '11013d492120f406586413bad2689305f2713da2f0ebdde21feaf03fc93b0e3a'
+GENERIC_CODE = '6e7b9cb9769398d5c0a603d758626719ee83610e0dd2a5bc0b66258e2ad1057f'
+GENERIC_DATA = '0e742e7bef0d8f4c1537d7c17de9b601274e42b18660dfde6deba81ac395c761'
+
+
+def inspect_generic(code: bytes, data: bytes, result: dict) -> dict:
+    # The current generic image contains mt76's actual SET24/GET0 stop ABI.
+    # Presence of this ABI is not MT7916 RX/TX or hardware quiescence proof.
+    assert struct.unpack_from('<I', data, 0x148 + 24 * 4)[0] == 0x8400E9C8
+    assert struct.unpack_from('<I', data, 0x118)[0] == 0x8400ED54
+    assert code[0xE9C8:0xE9E6] == bytes.fromhex(
+        '1c415849144950450c45411113f5f70006c6ef703f8cb240054541018280')
+    table = 0x19DDC
+    assert table + struct.unpack_from('<i', code, table + 4 * 4)[0] == 0x6436
+    assert table + struct.unpack_from('<i', code, table + 6 * 4)[0] == 0x62BA
+    assert code[0xED54:0xED70] == bytes.fromhex(
+        '411122c42a84084106c63d89ef60dfdb08c4b2402244054541018280')
+    assert code[0x5B2E:0x5B4A] == bytes.fromhex(
+        '8d47631df50097e78fba938747c817e58fba0345a5c89c435d8d8280')
+    result.update({
+        'profile': 'generic-7.3',
+        'status': 'unverified_mt7916_datapath',
+        'checks': {
+            'mt76_stop_handshake': {
+                'set_command': 24, 'get_command': 0,
+                'set_handler': '0xe9c8', 'set_callee': '0x629c',
+                'stop_selector': 4, 'stop_target': '0x6436',
+                'finish_selector': 6, 'finish_target': '0x62ba',
+                'get_handler': '0xed54', 'get_callee': '0x5b1c', 'get_selector': 3,
+                'effect': 'contains the selector dispatch and status reads used by upstream mt76',
+            },
+        },
+        'reason': 'The mt76 stop ABI exists, but MT7916 TXWI/token/RX and stop semantics remain unverified.',
+        'scope': 'Offline file inspection only; does not prove running firmware identity or safe MT7916 DMA takeover.',
+    })
+    return result
 
 
 def inspect(code: bytes, data: bytes) -> dict:
@@ -31,13 +66,16 @@ def inspect(code: bytes, data: bytes) -> dict:
         'full_offload_ready': False,
         'status': 'unverified_firmware',
     }
+    if code_hash == GENERIC_CODE and data_hash == GENERIC_DATA:
+        return inspect_generic(code, data, result)
     if code_hash not in KNOWN_CODE or data_hash != KNOWN_DATA:
         result['reason'] = 'Unknown firmware pair; command ABI and quiescence are not established.'
         return result
 
     # SET_WAIT dispatch table in the companion data image. Check the command
     # mapping before attributing instruction bytes to a particular command.
-    expected_handlers = {2: 0x84009FA0, 13: 0x8400A31A, 27: 0x8400A124}
+    expected_handlers = {2: 0x84009FA0, 13: 0x8400A31A,
+                         24: 0x8400A088, 27: 0x8400A124}
     for command, handler in expected_handlers.items():
         assert struct.unpack_from('<I', data, 0x108 + 4 * command)[0] == handler
 
@@ -57,6 +95,18 @@ def inspect(code: bytes, data: bytes) -> dict:
         '0841411106c63d89eff04f92b240054541018280')
     assert code[0x9446:0x945C] == bytes.fromhex(
         '854763eaa70017a78fba130747203a952300f5008280')
+    # mt76 actually stops through SET24 ifindex4/6, polling GET0 ifindex3.
+    # This old MT7916 image does NOT implement those semantics: SET24's
+    # callee prints unsupported; the GET0 callee logs then returns zero.
+    # Thus an immediate zero status is not proof of a successful drain.
+    assert code[0xA088:0xA0A6] == bytes.fromhex(
+        '1c415849144950450c45411113f5f70006c6eff02fedb240054541018280')
+    assert code[0x976C:0x9786] == bytes.fromhex(
+        '0566130676fc97d500009385a50717d50000130525756f903fee')
+    assert struct.unpack_from('<I', data, 0xDC)[0] == 0x8400A396
+    assert code[0xA396:0xA3B2] == bytes.fromhex(
+        '411122c42a84084106c63d89eff02f8108c4b2402244054541018280')
+    assert code[0x93D4:0x93DA] == bytes.fromhex('014541018280')
 
     result.update({
         'status': 'blocked_unverified_quiescence',
@@ -72,6 +122,11 @@ def inspect(code: bytes, data: bytes) -> dict:
             'set_wait_inode_stop_action': {
                 'command': 27, 'handler': '0xa124', 'callee': '0x971e',
                 'effect': 'prints not support on 791X and returns success',
+            },
+            'mt76_stop_handshake': {
+                'set_command': 24, 'set_handler': '0xa088', 'set_callee': '0x976c',
+                'get_command': 0, 'get_handler': '0xa396', 'get_callee': '0x93b4',
+                'effect': 'SET24 unsupported; GET0 returns zero without validating a stop',
             },
         },
         'reason': 'These acknowledgements do not establish WLAN DMA quiescence.',

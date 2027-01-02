@@ -134,20 +134,24 @@ int main(void) {
  rx=new_ring(&rx);hg_npu_rx_get_layout(rx,&layout);
  assert(layout.count==8&&layout.capacity==3500&&layout.descriptors==rx->desc_dma);
  assert(hg_npu_rx_poll(rx,8)==0);
+ assert(!hg_npu_rx_ready(rx));
  fail_module=1;assert(hg_npu_rx_mark_live(rx)==-ENODEV);fail_module=0;
  assert(!hg_npu_rx_mark_live(rx));assert(hg_npu_rx_mark_live(rx)==-EALREADY);
  assert(hg_npu_rx_free(rx)==-EBUSY&&module_refs==1);
  /* Legacy normal frames are valid without LAST or a fragment count. */
  complete(rx,0,128,128,0,0,false,0xa5);
+ assert(hg_npu_rx_ready(rx)&&rx->tail==0&&!notifications);
  assert(hg_npu_rx_poll(rx,1)==1&&delivered==1&&last_len==128);
  assert(last_payload[127]==0xa5&&last_data==0xabcde&&last_info==0x12345);
  assert(rx->desc[0].addr==(u32)rx->slots[0].dma&&!rx->desc[0].reserved);
  assert(!(rx->desc[0].ctrl&HG_NPU_RX_DONE));
  /* A contiguous scatter packet may exceed one buffer's capacity. */
  complete(rx,1,5000,3000,1,2,false,0x11);
+ assert(!hg_npu_rx_ready(rx));
  unsigned tail=rx->tail,n=notifications;
  assert(!hg_npu_rx_poll(rx,8)&&rx->tail==tail&&notifications==n);
  complete(rx,2,5000,2000,2,2,true,0x22);
+ assert(hg_npu_rx_ready(rx));
  assert(hg_npu_rx_poll(rx,8)==1&&delivered==2&&last_len==5000);
  assert(last_payload[2999]==0x11&&last_payload[3000]==0x22&&last_payload[4999]==0x22);
  /* OOM drops/recycles, rather than handing a DMA buffer to the stack. */

@@ -1,7 +1,19 @@
 # HG5585F MT7916：Airoha NPU 移植调查与验收条件
 
-状态：**接收传输层与厂商 RX 入口原型已实现，完整硬件卸载尚未接通**。
+状态：**RX/TX 主机传输层与厂商 RX 入口原型已实现，完整硬件卸载尚未接通**。
 普通固件默认关闭实验传输模块；本次没有改变实机 DMA、内存预留或固件选择。
+
+r11 更新：已增加独立 TX 描述符队列、提交所有权与完成/停止回收，见
+[NPU-TX-TRANSPORT.md](NPU-TX-TRANSPORT.md)。它与 RX 一起编入原实验模块，
+另已补齐 IRQ/NAPI 调度，接入顺序和实机 provider 核对见
+[NPU-BACKEND.md](NPU-BACKEND.md)。默认仍关闭；厂商 TXWI/token、硬件握手、
+调度层的驱动挂接、停止协议与 PPE 尚未接通，
+不能据此开启完整卸载。下文 r7/r9/r10 的实机记录是此前各次调查的状态。
+
+最新 mt76 的 provider 引用、token 分区和实际停止序列，以及通用固件/旧
+MT7916 固件的差异见 [MT76-NPU-COMPARISON.md](MT76-NPU-COMPARISON.md)。已新增
+provider-aware attach，但尚无厂商驱动调用者。旧固件的 SET24 也未实现 mt76
+的停止语义，GET0 固定返回 0 不能作为静止证明。
 
 2027-01-02 诊断更新：已将本目录 `files/` 中的被动采集脚本安装到
 `10.10.10.25` 的持久化 overlay。按用户要求关闭调试日志，已取消开机摘要，
@@ -17,12 +29,18 @@ wireless、dhcp、firewall 四个配置文件 SHA256 校验一致。诊断期间
 - `experimental/airoha-rx/hg_npu_rx.c`：24 字节 host descriptor 的 coherent DMA
   缓冲区管理、32 位地址范围检查、RX 描述符所有权、受预算限制的接收轮询、
   连续分片重组、未完成帧保留、异常/OOM 丢弃回收、统计与启停内存保护。
+- `experimental/airoha-rx/hg_npu_tx.c`：r11 的 208 字节 TX 主机队列、
+  提交成功才接管 skb、元数据/载荷边界、完成索引范围与预算、停止后回收。
+  尚未连接厂商 TXWI/token 与实际硬件，详见上述 TX 文档。
+- `experimental/airoha-rx/hg_npu_backend.c`：按频段的共享 IRQ、NAPI 预算及
+  rearm、独立 TX 完成工作和分阶段暂停/回收。没有 driver 调用者和固件初始化，
+  不自动申请 IRQ、发布 DMA ring 或接管 WFDMA。
 - `016-mtwifi-airoha-npu-rx-bridge.patch`：导出 `hg_mtwifi_npu_receive()`，
   校验 RMAC 长度/可变组/硬件频段，仅把普通 RX 数据交回厂商解析器。
   按实际 HIF 频段选择接收资源，不根据 5G-first 接口数组顺序推断。
   仅对后端明确标记为 NPU 已重排的包跳过第二次软件 BA 重排。
 - `CONFIG_MTWIFI_AIROHA_NPU_RX_TRANSPORT`：默认 `n`，可选择编译实验
-  `hg_mtwifi_npu_rx.ko`；模块不自动加载，也不会自行配置 NPU/WFDMA。
+  `hg_mtwifi_npu_rx.ko`；r11 同时包含 TX 库。模块不自动加载，也不会自行配置 NPU/WFDMA。
 - 只读前置检查与实际 C 代码的 ASan/UBSan 回归测试。
 - `017-mtwifi-npu-runtime-diagnostics.patch`：只读诊断 ABI、模块级桥接
   提交/丢弃计数、按需输出缓存的 RX/TX ring 布局与索引，逐包丢弃日志默认关闭。
@@ -40,7 +58,7 @@ wireless、dhcp、firewall 四个配置文件 SHA256 校验一致。诊断期间
 而停留在参数猜测。实验实现不复制 SDK 的 skb 指针、硬编码 MMIO 回调或全局
 重组变量，接收的 skb 使用标准内核分配/释放路径。
 
-**当前缺少的集成代码**仍包括固件/队列握手、NPU IRQ/NAPI 调度、WFDMA
+**当前缺少的集成代码**仍包括固件/队列握手、IRQ/NAPI 调度层的驱动挂接、WFDMA
 数据队列切换、已经证实的停止/复位协议，以及 TX token/WCID/PPE 流表数据面。
 因此这批代码还不能开启实际硬件加速，不能据此刷机后宣称已经生效。
 
@@ -140,6 +158,10 @@ WLAN IRQ 检查只识别已知 handler 名称，不能排除其他未识别的�
 | 2：NPU_INIT_DONE | `0x9fa0` | 直接返回成功，不检查 payload；传入 0 不能作为停止确认 |
 | 13：PCIE_STATE | `0xa31a`，调用 `0x9446` | 忽略 payload，将所选接口标志置 1；未实现经此参数停机 |
 | 27：INODE_STOP_ACTION | `0xa124`，调用 `0x971e` | 打印 `not support on 791X` 后返回成功 |
+| 24：INODE_TXRX_REG_ADDR | `0xa088`，调用 `0x976c` | 未实现 mt76 selector 4/6 的停止流程 |
+
+补查 GET0：handler `0xa396` 调用 `0x93b4`，打印后固定返回 0。因此不能把
+mt76 的 SET24 + GET0(selector=3) 成功返回，当作旧 MT7916 已完成停止。
 
 这些是固件文件偏移，不是主机 MMIO 地址。第 27 项针对 inode 命令，不能
 据此断言所有硬件停机方法都不存在；结论仅为上述成功应答不能证明 WLAN
@@ -174,11 +196,12 @@ DBDC/HIF 布局、停止确认与有线 PPE 兼容性，然后才实现和启用
 |---|---|---|
 | `hg_npu_debug` | 模块运行参数 | 限速打印接收桥的丢弃原因，默认关闭 |
 | `hg_npu_diag_abi` | 只读模块参数 | 标识本版诊断接口，不能启动硬件 |
-| `CONFIG_MTWIFI_AIROHA_NPU_RX_TRANSPORT` | 构建选项 | 编译独立 RX 内存/描述符库，不注册硬件后端，不自动加载 |
+| `CONFIG_MTWIFI_AIROHA_NPU_RX_TRANSPORT` | 构建选项 | 编译独立 RX/TX 内存/描述符库，不注册硬件后端，不自动加载 |
 | DAT `WHNAT` | 旧厂商配置 | 对应 MT798x 插件；本 AN7581 构建关闭其旧接口，不能作为 Airoha 启动开关 |
 
 代码检查：016 只导出 `hg_mtwifi_npu_receive()`；实验模块只导出分配、轮询及
-生命周期函数，缺少连接 adapter 的注册入口、硬件 probe/初始化调用者。当前
+生命周期函数；r11 另有显式 arm/run/pause 的 IRQ/NAPI 调度 API，但仍缺
+连接 adapter 的调用者和硬件 probe/初始化。当前
 补丁链没有调用 Airoha WLAN mailbox/预留区初始化，也没有挂接 PPE 的
 `ndo_fill_forward_path`/`ndo_setup_tc`。因此加载库或修改日志参数不会使 NPU
 接管无线队列。应先实现并验证后端 start/stop、IRQ/NAPI、TX 回收及 PPE，
@@ -239,6 +262,8 @@ sh scripts/hg-wifi-offload-preflight.sh
 python3 tests/test-hg-wifi-offload-preflight.py
 python3 tests/test-hg-wifi-offload-diag.py
 python3 tests/test-mtwifi-npu-rx.py
+python3 tests/test-mtwifi-npu-tx.py
+python3 tests/test-mtwifi-npu-backend.py
 python3 tests/test-mtwifi-npu-bridge.py /path/to/mt79xx_20250408-705eb4.tar.xz
 python3 tests/test-mt7916-npu-firmware.py
 python3 tests/test-mtwifi-legacy-offload-isolation.py /path/to/mt79xx_20250408-705eb4.tar.xz

@@ -3,7 +3,7 @@ include $(INCLUDE_DIR)/kernel.mk
 
 PKG_NAME:=mtwifi-an7581
 PKG_VERSION:=7.6.7.3
-PKG_RELEASE:=10
+PKG_RELEASE:=11
 PKG_SOURCE:=mt79xx_20250408-705eb4.tar.xz
 PKG_SOURCE_URL:=https://raw.githubusercontent.com/hanwckf/immortalwrt-mt798x/refs/heads/openwrt-21.02/dl
 PKG_HASH:=b029d7b43c498193092dc6a3c857361c8835ce34bb306561c550ac0539784a78
@@ -17,19 +17,21 @@ define KernelPackage/mtwifi-an7581
   TITLE:=MediaTek MT7916 proprietary vendor Wi-Fi driver for AN7581
   DEPENDS:=@TARGET_airoha_an7581 +wireless-regdb
   FILES:=$(PKG_BUILD_DIR)/mt_wifi_ap/mt_wifi.ko \
-	$(if $(CONFIG_MTWIFI_AIROHA_NPU_RX_TRANSPORT),$(PKG_BUILD_DIR)/hg_airoha_rx/hg_mtwifi_npu_rx.ko)
+	$(if $(filter y,$(CONFIG_MTWIFI_AIROHA_NPU_RX_TRANSPORT)),$(PKG_BUILD_DIR)/hg_airoha_rx/hg_mtwifi_npu_rx.ko)
   AUTOLOAD:=$(call AutoProbe,mt_wifi)
 endef
 
 define KernelPackage/mtwifi-an7581/config
 	config MTWIFI_AIROHA_NPU_RX_TRANSPORT
-		bool "Build experimental Airoha NPU RX host transport"
+		bool "Build experimental Airoha NPU RX/TX host transport"
 		default n
 		help
-		  Compile the standalone RX DMA host transport. The MTWiFi receive
+		  Compile the standalone RX/TX DMA host transports. The MTWiFi receive
 		  bridge is supplied by the main driver independently of this option.
-		  This does not implement firmware handshake, queue takeover, IRQ
-		  activation or TX/PPE flow offload, and does not enable acceleration.
+		  The helper includes an explicit IRQ/NAPI scheduler, but no driver
+		  attaches it. It does not implement firmware handshake, queue takeover,
+		  vendor TX token integration or PPE flow offload, and
+		  does not enable acceleration.
 		  The helper is not autoloaded. Keep disabled for normal firmware.
 endef
 
@@ -41,11 +43,12 @@ endef
 # GAS/WNM types and gas.o/wnm.o; MAP_R2 alone does not provide these dependencies.
 # The MT798x WLAN hook/WHNAT/ra_nat ABI is unavailable on AN7581. Explicit
 # command-line values prevent inherited build settings from enabling it.
-# Airoha NPU RX transport is controlled independently by its opt-in option.
+# Airoha NPU RX/TX transport is controlled independently by its opt-in option.
 MTWIFI_MAKE_OPTS = \
 	-C "$(LINUX_DIR)" \
 	$(KERNEL_MAKE_FLAGS) \
 	M="$(PKG_BUILD_DIR)/mt_wifi_ap" \
+	$(if $(filter y,$(CONFIG_MTWIFI_AIROHA_NPU_RX_TRANSPORT)),KBUILD_EXTRA_SYMBOLS="$(PKG_BUILD_DIR)/hg_airoha_rx/Module.symvers") \
 	KCFLAGS="-Wno-error -Wno-error=implicit-function-declaration -Wno-error=int-conversion -Wno-error=incompatible-pointer-types" \
 	CONFIG_SUPPORT_OPENWRT=y \
 	CONFIG_WLAN_HOOK=n \
@@ -115,12 +118,12 @@ define Build/Prepare
 	mkdir -p $(PKG_BUILD_DIR)
 	tar -xJf $(DL_DIR)/$(PKG_SOURCE) -C $(PKG_BUILD_DIR)
 	$(Build/Patch)
-	$(if $(CONFIG_MTWIFI_AIROHA_NPU_RX_TRANSPORT),mkdir -p $(PKG_BUILD_DIR)/hg_airoha_rx; $(CP) ./experimental/airoha-rx/Makefile ./experimental/airoha-rx/hg_npu_rx.c ./experimental/airoha-rx/hg_npu_rx.h ./experimental/airoha-rx/hg_npu_rx_wire.h $(PKG_BUILD_DIR)/hg_airoha_rx/)
+	$(if $(filter y,$(CONFIG_MTWIFI_AIROHA_NPU_RX_TRANSPORT)),mkdir -p $(PKG_BUILD_DIR)/hg_airoha_rx; $(CP) ./experimental/airoha-rx/Makefile ./experimental/airoha-rx/hg_npu_rx.c ./experimental/airoha-rx/hg_npu_rx.h ./experimental/airoha-rx/hg_npu_rx_wire.h ./experimental/airoha-rx/hg_npu_tx.c ./experimental/airoha-rx/hg_npu_tx.h ./experimental/airoha-rx/hg_npu_backend.c ./experimental/airoha-rx/hg_npu_backend.h $(PKG_BUILD_DIR)/hg_airoha_rx/)
 endef
 
 define Build/Compile
+	+$(if $(filter y,$(CONFIG_MTWIFI_AIROHA_NPU_RX_TRANSPORT)),$(MAKE) -C "$(LINUX_DIR)" $(KERNEL_MAKE_FLAGS) M="$(PKG_BUILD_DIR)/hg_airoha_rx" modules,:)
 	+$(MAKE) $(MTWIFI_MAKE_OPTS) modules
-	+$(if $(CONFIG_MTWIFI_AIROHA_NPU_RX_TRANSPORT),$(MAKE) -C "$(LINUX_DIR)" $(KERNEL_MAKE_FLAGS) M="$(PKG_BUILD_DIR)/hg_airoha_rx" modules,:)
 endef
 
 define KernelPackage/mtwifi-an7581/install

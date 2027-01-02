@@ -40,6 +40,9 @@ int hg_npu_rx_mark_live(struct hg_npu_rx *rx);
  * An uncertain firmware acknowledgement is NOT sufficient to free memory. */
 void hg_npu_rx_mark_quiesced(struct hg_npu_rx *rx);
 int hg_npu_rx_poll(struct hg_npu_rx *rx, int budget);
+/* Non-consuming recheck for NAPI rearm: false for incomplete fragment chains.
+ * Same process/softirq and serialized-lifecycle requirements as poll. */
+bool hg_npu_rx_ready(struct hg_npu_rx *rx);
 void hg_npu_rx_get_stats(struct hg_npu_rx *rx, struct hg_npu_rx_stats *stats);
 /* Refuses while live. Never forcibly frees buffers visible to the producer. */
 int hg_npu_rx_free(struct hg_npu_rx *rx);

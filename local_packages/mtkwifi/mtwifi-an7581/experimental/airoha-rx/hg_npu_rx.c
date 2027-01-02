@@ -126,6 +126,38 @@ void hg_npu_rx_mark_quiesced(struct hg_npu_rx *rx)
 }
 EXPORT_SYMBOL_GPL(hg_npu_rx_mark_quiesced);
 
+/* Called with rx->lock held; only producer-completed descriptors are decoded. */
+static int hg_npu_rx_peek(struct hg_npu_rx *rx, unsigned int *ctrl,
+	unsigned int *infos, struct hg_npu_rx_view *view)
+{
+	u32 i, index;
+
+	for (i = 0; i < HG_NPU_RX_MAX_FRAGS; i++) {
+		index = (rx->tail + i) % rx->count;
+		ctrl[i] = le32_to_cpu(READ_ONCE(rx->desc[index].ctrl));
+	}
+	dma_rmb();
+	for (i = 0; i < HG_NPU_RX_MAX_FRAGS; i++) {
+		index = (rx->tail + i) % rx->count;
+		infos[i] = (ctrl[i] & HG_NPU_RX_DONE) ?
+			le32_to_cpu(READ_ONCE(rx->desc[index].info)) : 0;
+	}
+	return hg_npu_rx_inspect(ctrl, infos, HG_NPU_RX_MAX_FRAGS, rx->capacity, view);
+}
+
+bool hg_npu_rx_ready(struct hg_npu_rx *rx)
+{
+	unsigned int ctrl[HG_NPU_RX_MAX_FRAGS], infos[HG_NPU_RX_MAX_FRAGS];
+	struct hg_npu_rx_view view;
+	bool ready;
+
+	spin_lock_bh(&rx->lock);
+	ready = rx->live && hg_npu_rx_peek(rx, ctrl, infos, &view) != -EAGAIN;
+	spin_unlock_bh(&rx->lock);
+	return ready;
+}
+EXPORT_SYMBOL_GPL(hg_npu_rx_ready);
+
 int hg_npu_rx_poll(struct hg_npu_rx *rx, int budget)
 {
 	int work = 0;
@@ -145,17 +177,7 @@ int hg_npu_rx_poll(struct hg_npu_rx *rx, int budget)
 		}
 		/* Ownership is published by the producer's DONE bit. Read ctrl
 		 * before the acquire barrier; payload/info are read only afterward. */
-		for (i = 0; i < HG_NPU_RX_MAX_FRAGS; i++) {
-			index = (rx->tail + i) % rx->count;
-			ctrl[i] = le32_to_cpu(READ_ONCE(rx->desc[index].ctrl));
-		}
-		dma_rmb();
-		for (i = 0; i < HG_NPU_RX_MAX_FRAGS; i++) {
-			index = (rx->tail + i) % rx->count;
-			infos[i] = (ctrl[i] & HG_NPU_RX_DONE) ?
-				le32_to_cpu(READ_ONCE(rx->desc[index].info)) : 0;
-		}
-		ret = hg_npu_rx_inspect(ctrl, infos, HG_NPU_RX_MAX_FRAGS, rx->capacity, &view);
+		ret = hg_npu_rx_peek(rx, ctrl, infos, &view);
 		if (ret == -EAGAIN) {
 			spin_unlock_bh(&rx->lock);
 			break;
@@ -243,4 +265,4 @@ int hg_npu_rx_free(struct hg_npu_rx *rx)
 EXPORT_SYMBOL_GPL(hg_npu_rx_free);
 
 MODULE_LICENSE("GPL");
-MODULE_DESCRIPTION("Experimental HG MTWiFi Airoha RX host transport (no DMA handoff)");
+MODULE_DESCRIPTION("Experimental HG MTWiFi Airoha RX/TX host transport (no DMA handoff)");
